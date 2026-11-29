@@ -278,9 +278,11 @@ juce::Font CustomLookAndFeel::getLabelFont (juce::Label& label)
     return label.getFont();
 }
 
-juce::Font CustomLookAndFeel::getTextButtonFont (juce::TextButton&, int)
+juce::Font CustomLookAndFeel::getTextButtonFont (juce::TextButton& button, int)
 {
-    return labelFont (11.0f);
+    // The quick-snap strips pack seven buttons into a card column, so their
+    // labels need a smaller face than a standalone button does.
+    return labelFont (button.getWidth() < 52 ? 8.0f : 11.0f);
 }
 
 juce::Label* CustomLookAndFeel::createSliderTextBox (juce::Slider& slider)

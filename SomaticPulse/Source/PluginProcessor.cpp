@@ -220,6 +220,28 @@ SomaticPulseProcessor::createParameterLayout()
                                                        "Tactile LP", NormalisableRange<float> { 40.0f, 200.0f },
                                                        120.0f, hzAttributes()));
 
+    // --- Speaker projection -------------------------------------------------
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { P::projEnable, v },
+                                                      "Projection", false));
+    layout.add (std::make_unique<AudioParameterChoice> (ParameterID { P::projTarget, v },
+                                                        "Playback System",
+                                                        StringArray { "Headphones",
+                                                                      "Studio Monitors",
+                                                                      "Car System",
+                                                                      "Tactile Transducer",
+                                                                      "Phone / Laptop" }, 1));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { P::projHarmonics, v },
+                                                       "Restore Harmonics",
+                                                       NormalisableRange<float> { 0.0f, 100.0f },
+                                                       0.0f, percentAttributes()));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { P::projRattleHz, v },
+                                                       "Rattle Notch", skewed (30.0f, 200.0f, 80.0f),
+                                                       70.0f, hzAttributes()));
+    layout.add (std::make_unique<AudioParameterFloat> (ParameterID { P::projRattleDb, v },
+                                                       "Notch Depth",
+                                                       NormalisableRange<float> { -18.0f, 0.0f },
+                                                       0.0f, dbAttributes()));
+
     // --- Mix and dynamics ---------------------------------------------------
     layout.add (std::make_unique<AudioParameterBool> (ParameterID { P::duckEnable, v },
                                                       "Ducking", false));
@@ -316,6 +338,12 @@ void SomaticPulseProcessor::cacheParameterPointers()
     pTactileHpHz    = raw (P::tactileHpHz);
     pTactileLpHz    = raw (P::tactileLpHz);
 
+    pProjEnable     = raw (P::projEnable);
+    pProjTarget     = raw (P::projTarget);
+    pProjHarmonics  = raw (P::projHarmonics);
+    pProjRattleHz   = raw (P::projRattleHz);
+    pProjRattleDb   = raw (P::projRattleDb);
+
     pDuckEnable     = raw (P::duckEnable);
     pDuckAmount     = raw (P::duckAmount);
     pDuckAttackMs   = raw (P::duckAttackMs);
@@ -341,6 +369,7 @@ void SomaticPulseProcessor::prepareToPlay (double sampleRate, int maximumExpecte
     oscillator.prepare (spec);
     lfo.prepare (spec);
     resonator.prepare (spec);
+    projection.prepare (spec);
     outputStage.prepare (spec);
     tactile.prepare (spec);
     meter.prepare (spec);
@@ -351,6 +380,7 @@ void SomaticPulseProcessor::prepareToPlay (double sampleRate, int maximumExpecte
     oscillator.snapToTargets();
     resonator.snapToTargets();
     outputStage.snapToTargets();
+    projection.snapToTargets();
     tactile.snapToTargets();
 
     wasPlaying = false;
@@ -362,6 +392,7 @@ void SomaticPulseProcessor::releaseResources()
     oscillator.reset();
     lfo.reset();
     resonator.reset();
+    projection.reset();
     outputStage.reset();
     tactile.reset();
     meter.reset();
@@ -528,6 +559,14 @@ void SomaticPulseProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     outputStage.setLimiterEnabled (pLimiterEnable->load() > 0.5f);
     outputStage.setCeiling (juce::Decibels::decibelsToGain (pCeilingDb->load()));
 
+    // --- Speaker projection -------------------------------------------------
+    projection.setEnabled (pProjEnable->load() > 0.5f);
+    projection.setTarget (static_cast<SpeakerProjectionStage::Target> (
+        juce::jlimit (0, 4, static_cast<int> (pProjTarget->load()))));
+    projection.setHarmonicAmount (pProjHarmonics->load() * 0.01f);
+    projection.setRattleFrequency (pProjRattleHz->load());
+    projection.setRattleDepthDb (pProjRattleDb->load());
+
     // --- Tactile send -------------------------------------------------------
     const auto tactileOn = pTactileEnable->load() > 0.5f && tactileBusPresent;
     const auto tactileLevelDb = pTactileLevelDb->load();
@@ -596,6 +635,11 @@ void SomaticPulseProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
 
         auto outL = mixL + subL;
         auto outR = mixR + subR;
+
+        // Voicing for the destination system runs before the output stage,
+        // so the restored harmonics are inside the limiter rather than
+        // sailing past it.
+        projection.processFrame (outL, outR);
 
         outputStage.processFrame (outL, outR);
 

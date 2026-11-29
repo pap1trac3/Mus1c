@@ -199,6 +199,32 @@ double measureFrequency (const std::vector<float>& signal, int skip)
     return (crossings - 1) * sampleRate / span;
 }
 
+/** Magnitude of one frequency bin, by the Goertzel algorithm. */
+double magnitudeAt (const std::vector<float>& signal, int from, int to, double frequency)
+{
+    const auto count = to - from;
+
+    if (count < 8)
+        return 0.0;
+
+    const auto omega = juce::MathConstants<double>::twoPi * frequency / sampleRate;
+    const auto coefficient = 2.0 * std::cos (omega);
+
+    double s1 = 0.0, s2 = 0.0;
+
+    for (int i = from; i < to && i < static_cast<int> (signal.size()); ++i)
+    {
+        const auto s0 = signal[static_cast<size_t> (i)] + coefficient * s1 - s2;
+        s2 = s1;
+        s1 = s0;
+    }
+
+    const auto real = s1 - s2 * std::cos (omega);
+    const auto imag = s2 * std::sin (omega);
+
+    return 2.0 * std::sqrt (real * real + imag * imag) / count;
+}
+
 double rms (const std::vector<float>& signal, int from, int to)
 {
     double sum = 0.0;
@@ -261,6 +287,11 @@ void resetToSubOnly (SomaticPulse::SomaticPulseProcessor& processor)
     setParam (processor, P::tactileLevelDb, -6.0f);
     setParam (processor, P::tactileHpHz, 20.0f);
     setParam (processor, P::tactileLpHz, 120.0f);
+    setParam (processor, P::projEnable, 0.0f);
+    setParam (processor, P::projTarget, 1.0f);
+    setParam (processor, P::projHarmonics, 0.0f);
+    setParam (processor, P::projRattleHz, 70.0f);
+    setParam (processor, P::projRattleDb, 0.0f);
 }
 } // namespace
 
@@ -634,6 +665,110 @@ int main()
         report ("loudness meter reads a -20 dBFS tone correctly",
                 std::abs (lufs + 20.0f) < 1.5f,
                 juce::String (lufs, 2) + " LUFS-M (expected about -20)");
+    }
+
+    // --- 11. Speaker projection ---------------------------------------------
+    {
+        const auto tone = [] (float hz)
+        {
+            return [hz] (int i)
+            {
+                return 0.5f * std::sin (juce::MathConstants<float>::twoPi * hz
+                                        * static_cast<float> (i) / static_cast<float> (sampleRate));
+            };
+        };
+
+        // Dry signal only: the oscillator and the resonator are out of the
+        // way so what is measured is the projection stage alone.
+        const auto prepareDryPath = [&processor]
+        {
+            resetToSubOnly (processor);
+            setParam (processor, P::oscEnable, 0.0f);
+            setParam (processor, P::dryWet, 0.0f);
+            setParam (processor, P::limiterEnable, 0.0f);
+            setParam (processor, P::headphoneMode, 1.0f);
+        };
+
+        // 11a. The protective high-pass.
+        prepareDryPath();
+        setParam (processor, P::projEnable, 0.0f);
+        const auto unprotected = render (processor, 1.0, tone (40.0f));
+
+        setParam (processor, P::projEnable, 1.0f);
+        setParam (processor, P::projTarget, 4.0f);     // Phone / Laptop, 120 Hz
+        const auto protectedRun = render (processor, 1.0, tone (40.0f));
+
+        const auto before = magnitudeAt (unprotected.left, 24000, 47000, 40.0);
+        const auto after = magnitudeAt (protectedRun.left, 24000, 47000, 40.0);
+        const auto attenuation = juce::Decibels::gainToDecibels (after / juce::jmax (1.0e-9, before));
+
+        report ("protective high-pass removes what a small driver cannot use",
+                attenuation < -12.0,
+                juce::String (attenuation, 1) + " dB at 40 Hz into a Phone / Laptop target");
+
+        // 11b. Harmonic restoration: the missing fundamental.
+        //
+        // 50 Hz, measured over exactly 20 cycles of it. An analysis window
+        // holding a whole number of cycles leaks nothing into neighbouring
+        // bins; at 45 Hz over an arbitrary window the fundamental's own
+        // leakage sits at -41 dB in the 90 Hz bin and swamps the thing being
+        // measured.
+        constexpr int windowStart = 24000;
+        constexpr int windowEnd = 24000 + 19200;       // 20 cycles at 50 Hz
+
+        prepareDryPath();
+        setParam (processor, P::projEnable, 1.0f);
+        setParam (processor, P::projTarget, 2.0f);     // Car System
+        setParam (processor, P::projHarmonics, 0.0f);
+        const auto plain = render (processor, 1.0, tone (50.0f));
+
+        setParam (processor, P::projHarmonics, 100.0f);
+        const auto restored = render (processor, 1.0, tone (50.0f));
+
+        const auto second = magnitudeAt (restored.left, windowStart, windowEnd, 100.0);
+        const auto third = magnitudeAt (restored.left, windowStart, windowEnd, 150.0);
+        const auto secondBefore = magnitudeAt (plain.left, windowStart, windowEnd, 100.0);
+        const auto thirdBefore = magnitudeAt (plain.left, windowStart, windowEnd, 150.0);
+
+        report ("harmonic restoration builds the second harmonic",
+                second > secondBefore * 20.0 && second > 0.01,
+                juce::String (second, 4) + " at 100 Hz, was " + juce::String (secondBefore, 6));
+        report ("harmonic restoration builds the third harmonic",
+                third > thirdBefore * 20.0 && third > 0.01,
+                juce::String (third, 4) + " at 150 Hz, was " + juce::String (thirdBefore, 6));
+
+        // 11c. The rattle notch.
+        prepareDryPath();
+        setParam (processor, P::projEnable, 1.0f);
+        setParam (processor, P::projTarget, 0.0f);     // Headphones, nothing removed
+        setParam (processor, P::projHarmonics, 0.0f);
+        setParam (processor, P::projRattleHz, 80.0f);
+        setParam (processor, P::projRattleDb, 0.0f);
+        const auto flat = render (processor, 1.0, tone (80.0f));
+
+        setParam (processor, P::projRattleDb, -12.0f);
+        const auto notched = render (processor, 1.0, tone (80.0f));
+
+        const auto flatLevel = magnitudeAt (flat.left, 24000, 47000, 80.0);
+        const auto notchedLevel = magnitudeAt (notched.left, 24000, 47000, 80.0);
+        const auto depth = juce::Decibels::gainToDecibels (notchedLevel / juce::jmax (1.0e-9, flatLevel));
+
+        report ("rattle notch cuts by the depth it is set to",
+                std::abs (depth + 12.0) < 2.0,
+                juce::String (depth, 2) + " dB against a -12 dB setting");
+
+        // 11d. Switching it off is a real bypass, not a neutral setting.
+        prepareDryPath();
+        setParam (processor, P::projEnable, 0.0f);
+        setParam (processor, P::projTarget, 4.0f);
+        setParam (processor, P::projRattleDb, -18.0f);
+        const auto bypassed = render (processor, 1.0, tone (40.0f));
+
+        const auto bypassLevel = magnitudeAt (bypassed.left, 24000, 47000, 40.0);
+
+        report ("projection off leaves the signal alone",
+                std::abs (bypassLevel - before) < before * 0.01,
+                juce::String (bypassLevel, 4) + " against " + juce::String (before, 4) + " untouched");
     }
 
     // --- 11. Every factory preset renders cleanly ---------------------------

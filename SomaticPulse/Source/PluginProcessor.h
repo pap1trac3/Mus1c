@@ -8,6 +8,7 @@
 #include "DSP/LoudnessMeter.h"
 #include "DSP/SessionClock.h"
 #include "DSP/SolfeggioResonator.h"
+#include "DSP/SpeakerProjectionStage.h"
 #include "DSP/SomaticPulseLFO.h"
 #include "DSP/TactileSend.h"
 
@@ -92,6 +93,7 @@ private:
     BinauralOscillator oscillator;
     SomaticPulseLFO lfo;
     SolfeggioResonator resonator;
+    SpeakerProjectionStage projection;
     PhaseSafeCrossover outputStage;
     TactileSend tactile;
     SessionClock session;
@@ -152,6 +154,12 @@ private:
     std::atomic<float>* pTactileLevelDb = nullptr;
     std::atomic<float>* pTactileHpHz    = nullptr;
     std::atomic<float>* pTactileLpHz    = nullptr;
+
+    std::atomic<float>* pProjEnable     = nullptr;
+    std::atomic<float>* pProjTarget     = nullptr;
+    std::atomic<float>* pProjHarmonics  = nullptr;
+    std::atomic<float>* pProjRattleHz   = nullptr;
+    std::atomic<float>* pProjRattleDb   = nullptr;
 
     std::atomic<float>* pDuckEnable     = nullptr;
     std::atomic<float>* pDuckAmount     = nullptr;

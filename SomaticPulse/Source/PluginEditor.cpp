@@ -1,5 +1,6 @@
 #include "PluginEditor.h"
 #include "ParameterIDs.h"
+#include "DSP/SpeakerProjectionStage.h"
 
 #include <vector>
 
@@ -156,6 +157,77 @@ void ChoiceControl::paint (juce::Graphics& g)
     g.setFont (CustomLookAndFeel::labelFont (8.5f));
     g.drawText (captionText, block.removeFromTop (captionHeight),
                 juce::Justification::centredLeft, false);
+}
+
+// ---------------------------------------------------------------------------
+// SnapStrip
+// ---------------------------------------------------------------------------
+SnapStrip::SnapStrip (juce::AudioProcessorValueTreeState& state,
+                      const juce::String& parameterID,
+                      std::vector<Entry> entries)
+    : parameter (state.getParameter (parameterID)), values (std::move (entries))
+{
+    jassert (parameter != nullptr);
+
+    for (const auto& entry : values)
+    {
+        auto* button = buttons.add (new juce::TextButton (entry.label));
+        button->setTooltip (entry.tooltip);
+        button->setClickingTogglesState (false);
+
+        const auto target = entry.value;
+        button->onClick = [this, target]
+        {
+            if (parameter == nullptr)
+                return;
+
+            parameter->setValueNotifyingHost (parameter->convertTo0to1 (target));
+            refresh();
+        };
+
+        addAndMakeVisible (button);
+    }
+}
+
+void SnapStrip::resized()
+{
+    auto area = getLocalBounds();
+    const auto count = buttons.size();
+
+    if (count == 0)
+        return;
+
+    const auto gap = 3;
+    const auto cellWidth = (area.getWidth() - gap * (count - 1)) / count;
+
+    for (int i = 0; i < count; ++i)
+    {
+        const auto isLast = (i == count - 1);
+        buttons[i]->setBounds (isLast ? area : area.removeFromLeft (cellWidth));
+
+        if (! isLast)
+            area.removeFromLeft (gap);
+    }
+}
+
+void SnapStrip::refresh()
+{
+    if (parameter == nullptr)
+        return;
+
+    const auto current = parameter->convertFrom0to1 (parameter->getValue());
+
+    for (int i = 0; i < buttons.size(); ++i)
+    {
+        const auto target = values[static_cast<size_t> (i)].value;
+
+        // Relative tolerance: 0.05 Hz matters at 2.5 Hz and is noise at 528.
+        const auto tolerance = juce::jmax (0.05f, std::abs (target) * 0.005f);
+        const auto matches = std::abs (current - target) <= tolerance;
+
+        if (buttons[i]->getToggleState() != matches)
+            buttons[i]->setToggleState (matches, juce::dontSendNotification);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -336,6 +408,7 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
       mixCard ("PHASE & MIX", Palette::violet),
       sessionCard ("SESSION", Palette::cyan),
       tactileCard ("TACTILE OUT", Palette::violet),
+      projectionCard ("SPEAKER PROJECTION", Palette::cyan),
       visualizer (p.getScopeBuffer(), [&p] { return p.getLfoValueForUI(); }),
       headphoneSwitch (p.apvts, P::headphoneMode, "HEADPHONES"),
       limiterSwitch   (p.apvts, P::limiterEnable, "LIMITER"),
@@ -349,6 +422,20 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
       driveKnob       (p.apvts, P::oscDrive, "WARMTH", " %"),
       waveChoice      (p.apvts, P::oscWave, "WAVEFORM"),
       beatModeChoice  (p.apvts, P::beatMode, "BEAT MODE"),
+      carrierSnaps (p.apvts, P::carrierHz,
+                    { { "40",  40.0f,  "40 Hz - Gamma" },
+                      { "111", 111.0f, "111 Hz - cell regeneration" },
+                      { "174", 174.0f, "174 Hz - Solfeggio" },
+                      { "285", 285.0f, "285 Hz - Solfeggio" },
+                      { "432", 432.0f, "432 Hz - concert pitch A = 432" },
+                      { "444", 444.0f, "444 Hz - concert pitch A = 444" },
+                      { "528", 528.0f, "528 Hz - Solfeggio" } }),
+      beatSnaps (p.apvts, P::beatHz,
+                 { { "DELTA", 2.5f,  "Delta - 2.5 Hz" },
+                   { "THETA", 6.0f,  "Theta - 6 Hz" },
+                   { "ALPHA", 10.0f, "Alpha - 10 Hz" },
+                   { "BETA",  20.0f, "Beta - 20 Hz" },
+                   { "GAMMA", 40.0f, "Gamma - 40 Hz" } }),
       lfoEnableSwitch (p.apvts, P::lfoEnable, "PULSE"),
       lfoSyncSwitch   (p.apvts, P::lfoSync, "SYNC"),
       shapeChoice     (p.apvts, P::lfoShape, "SHAPE"),
@@ -406,7 +493,22 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
                                 return juce::String (p.isTactileBusConnected() ? "Connected"
                                                                                : "Not routed");
                             },
-                            Palette::textDim)
+                            Palette::textDim),
+      projectionSwitch       (p.apvts, P::projEnable, "VOICE FOR PLAYBACK SYSTEM"),
+      projectionTargetChoice (p.apvts, P::projTarget, "PLAYBACK SYSTEM"),
+      projectionHarmonicsKnob (p.apvts, P::projHarmonics, "RESTORE HARMONICS", " %"),
+      projectionRattleHzKnob  (p.apvts, P::projRattleHz, "RATTLE NOTCH", " Hz"),
+      projectionRattleDbKnob  (p.apvts, P::projRattleDb, "NOTCH DEPTH", " dB"),
+      projectionStatusReadout ("PROTECTIVE HIGH-PASS",
+                               [&p]
+                               {
+                                   const auto index = juce::jlimit (0, 4,
+                                       static_cast<int> (p.apvts.getRawParameterValue (P::projTarget)->load()));
+
+                                   return juce::String (SpeakerProjectionStage::descriptionFor (
+                                       static_cast<SpeakerProjectionStage::Target> (index)));
+                               },
+                               Palette::cyan)
 {
     setLookAndFeel (&customLookAndFeel);
     setOpaque (true);
@@ -432,7 +534,7 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
 
     // Cards first so every control paints on top of its panel.
     for (auto* card : { &topBar, &coreCard, &pulseCard, &resonanceCard, &mixCard,
-                        &sessionCard, &tactileCard })
+                        &sessionCard, &tactileCard, &projectionCard })
         content.addAndMakeVisible (*card);
 
     content.addAndMakeVisible (visualizer);
@@ -442,6 +544,7 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
              &headphoneSwitch, &limiterSwitch, &outputSlider, &ceilingSlider,
              &oscEnableSwitch, &carrierKnob, &beatKnob, &carrierScale,
              &subLevelKnob, &driveKnob, &waveChoice, &beatModeChoice,
+             &carrierSnaps, &beatSnaps,
              &lfoEnableSwitch, &lfoSyncSwitch, &shapeChoice, &divisionChoice,
              &rateKnob, &depthSubKnob, &depthAudioKnob, &depthFilterKnob, &stereoPhaseKnob,
              &resoEnableSwitch, &detuneEnableSwitch, &resoBaseKnob, &resoQKnob,
@@ -451,18 +554,23 @@ SomaticPulseEditor::SomaticPulseEditor (SomaticPulseProcessor& p)
              &rampSwitch, &restartButton, &sessionLengthKnob, &sessionFadeKnob, &rampBeatKnob, &rampRateKnob,
              &elapsedReadout, &loudnessReadout, &loudnessMaxReadout,
              &tactileSwitch, &tactileRoutingChoice, &tactileLevelKnob, &tactileHpKnob,
-             &tactileLpKnob, &tactileStatusReadout })
+             &tactileLpKnob, &tactileStatusReadout,
+             &projectionSwitch, &projectionTargetChoice, &projectionHarmonicsKnob,
+             &projectionRattleHzKnob, &projectionRattleDbKnob, &projectionStatusReadout })
         content.addAndMakeVisible (*component);
 
     setResizable (true, true);
-    setResizeLimits (designWidth * 4 / 5, designHeight * 4 / 5,
-                     designWidth * 2, designHeight * 2);
+    setResizeLimits (designWidth * 7 / 10, designHeight * 7 / 10,
+                     designWidth * 3 / 2, designHeight * 3 / 2);
 
     if (auto* constrainer = getConstrainer())
         constrainer->setFixedAspectRatio (static_cast<double> (designWidth)
                                           / static_cast<double> (designHeight));
 
-    setSize (designWidth, designHeight);
+    // Opens at 85 % of the design size: at full size the window is taller
+    // than a 1080p screen leaves room for once the host's own chrome is
+    // counted, and everything scales, so nothing is lost by starting smaller.
+    setSize (designWidth * 85 / 100, designHeight * 85 / 100);
 
     // Drives the text readouts and the preset box. The scope has its own
     // 60 Hz timer; none of this needs to be faster than a clock display.
@@ -503,9 +611,11 @@ void SomaticPulseEditor::timerCallback()
         presetBox.setSelectedItemIndex (index, juce::dontSendNotification);
 
     carrierScale.refresh();
+    carrierSnaps.refresh();
+    beatSnaps.refresh();
 
     for (auto* readout : { &elapsedReadout, &loudnessReadout, &loudnessMaxReadout,
-                           &tactileStatusReadout })
+                           &tactileStatusReadout, &projectionStatusReadout })
         readout->refresh();
 }
 
@@ -572,11 +682,11 @@ void SomaticPulseEditor::layoutContent()
     }
 
     area.removeFromTop (10);
-    visualizer.setBounds (area.removeFromTop (164));
+    visualizer.setBounds (area.removeFromTop (150));
     area.removeFromTop (10);
 
     // --- First card row ----------------------------------------------------
-    auto cards = area.removeFromTop (300);
+    auto cards = area.removeFromTop (340);
 
     constexpr int cardGap = 10;
     const auto cardWidth = (cards.getWidth() - cardGap * 3) / 4;
@@ -599,20 +709,31 @@ void SomaticPulseEditor::layoutContent()
     wideCards.removeFromLeft (cardGap);
     tactileCard.setBounds (wideCards);
 
+    area.removeFromTop (cardGap);
+
+    // --- Third card row ----------------------------------------------------
+    projectionCard.setBounds (area.removeFromTop (150));
+
     constexpr int switchRow = 17;
     constexpr int knobRow = 82;
     constexpr int shortKnobRow = 78;
     constexpr int choiceRow = 34;
     constexpr int scaleRow = 22;
+    constexpr int snapRow = 16;
 
     {
         auto c = coreCard.getContentBounds();
-        centreBlock (c, switchRow + 6 + knobRow + 4 + scaleRow + 4 + knobRow + 4 + choiceRow);
+        centreBlock (c, switchRow + 6 + knobRow + 4 + scaleRow + 3 + snapRow + 3 + snapRow
+                        + 4 + knobRow + 4 + choiceRow);
         layoutRow (c, switchRow, 8, { &oscEnableSwitch });
         c.removeFromTop (6);
         layoutRow (c, knobRow, 6, { &carrierKnob, &beatKnob });
         c.removeFromTop (4);
         layoutRow (c, scaleRow, 0, { &carrierScale });
+        c.removeFromTop (3);
+        layoutRow (c, snapRow, 0, { &carrierSnaps });
+        c.removeFromTop (3);
+        layoutRow (c, snapRow, 0, { &beatSnaps });
         c.removeFromTop (4);
         layoutRow (c, knobRow, 6, { &subLevelKnob, &driveKnob });
         c.removeFromTop (4);
@@ -675,6 +796,15 @@ void SomaticPulseEditor::layoutContent()
         layoutRow (c, shortKnobRow, 8, { &tactileLevelKnob, &tactileHpKnob, &tactileLpKnob });
         c.removeFromTop (4);
         layoutRow (c, scaleRow, 10, { &tactileStatusReadout, nullptr });
+    }
+
+    {
+        auto c = projectionCard.getContentBounds();
+        centreBlock (c, scaleRow + 6 + shortKnobRow);
+        layoutRow (c, scaleRow, 16, { &projectionSwitch, &projectionStatusReadout });
+        c.removeFromTop (6);
+        layoutRow (c, shortKnobRow, 10, { &projectionTargetChoice, &projectionHarmonicsKnob,
+                                          &projectionRattleHzKnob, &projectionRattleDbKnob });
     }
 }
 } // namespace SomaticPulse

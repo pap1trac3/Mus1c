@@ -4,6 +4,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "PluginProcessor.h"
 #include "UI/CustomLookAndFeel.h"
@@ -77,6 +78,42 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> attachment;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ChoiceControl)
+};
+
+/**
+    A row of one-touch values for a continuous parameter.
+
+    The carrier and the beat offset both have a handful of settings people
+    actually reach for, scattered across a skewed range where dialling 285
+    exactly is fiddly. These write straight to the same parameter the knob
+    does, so there is one source of truth and nothing for a host to replay
+    out of order; the button matching the current value lights up.
+*/
+class SnapStrip final : public juce::Component
+{
+public:
+    struct Entry
+    {
+        const char* label;
+        float value;
+        const char* tooltip;
+    };
+
+    SnapStrip (juce::AudioProcessorValueTreeState& state,
+               const juce::String& parameterID,
+               std::vector<Entry> entries);
+
+    void resized() override;
+
+    /** Lights the button matching the parameter's current value, if any. */
+    void refresh();
+
+private:
+    juce::RangedAudioParameter* parameter = nullptr;
+    std::vector<Entry> values;
+    juce::OwnedArray<juce::TextButton> buttons;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SnapStrip)
 };
 
 /** Pill switch bound to an AudioParameterBool. */
@@ -184,7 +221,7 @@ private:
     void buildPresetBox();
 
     static constexpr int designWidth = 920;
-    static constexpr int designHeight = 754;
+    static constexpr int designHeight = 940;
 
     SomaticPulseProcessor& processor;
     CustomLookAndFeel customLookAndFeel;
@@ -209,6 +246,7 @@ private:
     GlassCard mixCard;
     GlassCard sessionCard;
     GlassCard tactileCard;
+    GlassCard projectionCard;
 
     WaveformVisualizer visualizer;
 
@@ -225,6 +263,8 @@ private:
     KnobControl driveKnob;
     ChoiceControl waveChoice;
     ChoiceControl beatModeChoice;
+    SnapStrip carrierSnaps;
+    SnapStrip beatSnaps;
 
     SwitchControl lfoEnableSwitch;
     SwitchControl lfoSyncSwitch;
@@ -267,6 +307,16 @@ private:
     KnobControl tactileHpKnob;
     KnobControl tactileLpKnob;
     ValueReadout tactileStatusReadout;
+
+    SwitchControl projectionSwitch;
+    ChoiceControl projectionTargetChoice;
+    KnobControl projectionHarmonicsKnob;
+    KnobControl projectionRattleHzKnob;
+    KnobControl projectionRattleDbKnob;
+    ValueReadout projectionStatusReadout;
+
+    // Declared last so it is torn down before the look-and-feel it uses.
+    juce::TooltipWindow tooltips { this, 600 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SomaticPulseEditor)
 };

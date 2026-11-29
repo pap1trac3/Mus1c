@@ -28,9 +28,15 @@ feature here attempts to imitate one.
 | **Somatic pulse** | Free or tempo-synced LFO, four shapes including a cardiac "Double-Thump". The rate reaches down to **0.05 Hz**, so breath pacing is in range: the display switches to cycles per minute below 1 Hz. |
 | **Resonator** | Up to four parallel zero-delay bandpasses on a base frequency and its harmonics, plus a crossfaded fractional-delay micro-detune for concert-pitch shifts. |
 | **Phase-safe output** | Envelope-follower ducking, an LR4 mono-maker, a 5 Hz DC blocker and a soft ceiling. |
+| **Speaker projection** | Voices the finished mix for headphones, studio monitors, a car system, a tactile transducer or a phone: a protective high-pass set by the target, missing-fundamental harmonic restoration so small drivers still convey the sub, and a narrow notch for panel rattle. |
 | **Session clock** | A bounded session with a fade in, a hold and a fade out, scaling the generated and processed content only. Optional ramp of the beat and pulse rates across the session. |
 | **Tactile send** | A second output bus, band-passed into the transducer's usable range, with its own level and an audio-plus-tactile or tactile-only routing. |
 | **Metering** | A vectorscope with a correlation readout, peak, and K-weighted momentary loudness with a session maximum. |
+
+Carrier and beat both carry quick-snap strips: 40, 111, 174, 285, 432, 444 and
+528 Hz for the carrier, and Delta, Theta, Alpha, Beta and Gamma for the beat.
+They write to the same parameter the knob does, so there is one value and
+nothing for a host to replay out of order.
 
 ### Beat modes, precisely
 
@@ -107,6 +113,9 @@ sudo apt install libasound2-dev libfreetype6-dev libfontconfig1-dev \
 `JUCE_WEB_BROWSER=0` and `JUCE_USE_CURL=0` are set, so WebKit and GTK are not
 needed.
 
+A full operating manual is in [`docs/SomaticPulse-Manual.pdf`](docs/SomaticPulse-Manual.pdf),
+rebuildable with `python3 docs/make_manual.py`.
+
 ## Prebuilt downloads
 
 Every push builds the plug-in for Windows, macOS and Linux in GitHub Actions
@@ -179,8 +188,9 @@ and measures the output: binaural split frequencies, mono-maker behaviour, the
 soft ceiling, ducking depth, tempo-synced pulse rate, the three beat modes
 measured per channel and summed, sub-0.5 Hz pulse rates, the session envelope,
 the tactile bus band limits and routing, the loudness meter against a known
-tone, every factory preset, and the state round-trip. Thirty-two checks; the
-build fails if any of them does.
+tone, the projection stage's high-pass, harmonic restoration and rattle notch
+measured with a Goertzel bin analysis, every factory preset, and the state
+round-trip. Thirty-seven checks; the build fails if any of them does.
 
 ## Layout
 
@@ -196,6 +206,7 @@ Source/
     SomaticPulseLFO.{h,cpp}     unipolar pulse, four shapes, tempo sync
     SolfeggioResonator.{h,cpp}  parallel TPT bandpasses + micro-detune
     PhaseSafeCrossover.{h,cpp}  ducking, LR4 mono-maker, DC block, ceiling
+    SpeakerProjectionStage.{h,cpp}  playback-system voicing
     TactileSend.{h,cpp}         band-pass for the transducer bus
     SessionClock.h              bounded session with fade in and out
     LoudnessMeter.{h,cpp}       K-weighted momentary loudness

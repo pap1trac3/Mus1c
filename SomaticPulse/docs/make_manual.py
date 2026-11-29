@@ -190,8 +190,9 @@ story += [
     P("SomaticPulse layers a binaural sub-oscillator, a rhythmic pulse, a harmonic resonator "
       "and a band-limited tactile send underneath whatever is already playing. It is built to "
       "sit under a mix without muddying the low end or collapsing when the room sums to mono, "
-      "and to drive a tactile transducer from a second output so the pulse can be felt as well "
-      "as heard.", "body"),
+      "to drive a tactile transducer from a second output so the pulse can be felt as well as "
+      "heard, and to voice the result for the system it will actually be played on - monitors, "
+      "headphones, a shaker, a phone, or a car with factory door speakers.", "body"),
     Spacer(1, 0.12 * inch),
 ]
 
@@ -217,13 +218,14 @@ TOC = [
     ("4", "Beat modes: binaural, monaural, isochronic"),
     ("5", "Parameter reference"),
     ("6", "The tactile output"),
-    ("7", "The session clock and ramp"),
-    ("8", "Reading the meters"),
-    ("9", "Factory presets"),
-    ("10", "Use cases, step by step"),
-    ("11", "Keeping the mix safe"),
-    ("12", "Automation, presets and saved state"),
-    ("13", "Troubleshooting"),
+    ("7", "Speaker projection"),
+    ("8", "The session clock and ramp"),
+    ("9", "Reading the meters"),
+    ("10", "Factory presets"),
+    ("11", "Use cases, step by step"),
+    ("12", "Keeping the mix safe"),
+    ("13", "Automation, presets and saved state"),
+    ("14", "Troubleshooting"),
     ("A", "Specifications and measured behaviour"),
 ]
 toc_rows = [[n, t] for n, t in TOC]
@@ -305,11 +307,12 @@ story += [P("Building from source", "h2"),
 
 # ===========================================================  2 INTERFACE
 story += [PageBreak(), P("2  The interface at a glance", "h1")]
-story += [P("The window is 920 by 754 at its design size and resizes with a locked aspect ratio, so "
-            "everything scales together. Drag the bottom-right corner, or resize the plug-in window "
-            "in your host.", "body")]
+story += [P("The design size is 920 by 940, and the window opens at 85 % of that so it fits a "
+            "1080p screen once the host's own chrome is counted. It resizes with a locked aspect "
+            "ratio, so everything scales together: drag the bottom-right corner, or resize the "
+            "plug-in window in your host.", "body")]
 
-img = Image(UI, width=W, height=W * 753.0 / 922.0)
+img = Image(UI, width=W, height=W * 799.0 / 782.0)
 story += [img, P("The full interface, running as the Standalone build.", "caption"), Spacer(1, 10)]
 
 story += table(
@@ -333,7 +336,10 @@ story += table(
       "Session length, fade, the optional ramp, a Restart button, and the elapsed and loudness readouts."],
      ["Tactile Out",
       "The second output bus: enable, routing, level and the band-pass corners, plus whether the host "
-      "has actually given the plug-in that bus."]],
+      "has actually given the plug-in that bus."],
+     ["Speaker Projection",
+      "Voicing for the playback system: the target selector, harmonic restoration, the rattle notch, "
+      "and a readout of the protective high-pass the chosen target applies."]],
     [1.3 * inch, W - 1.3 * inch])
 
 
@@ -355,6 +361,10 @@ flow = [
                 "generated sub, which has its own level control including an off position."),
     ("Sub", "The oscillator is rendered, scaled by Depth: Sub, by the duck gain and by the session "
             "envelope, and added to the mix."),
+    ("Projection", "The finished mix is voiced for the playback system: a protective high-pass, "
+                   "restored harmonics for drivers that cannot reach the fundamental, and the "
+                   "rattle notch. It runs before the output stage so the added harmonics are "
+                   "inside the limiter rather than sailing past it."),
     ("Output stage", "A Linkwitz-Riley crossover splits the signal, the low band is summed to mono "
                      "unless Headphone Mode is on, a 5 Hz filter removes any DC, then the output "
                      "gain and the soft ceiling are applied."),
@@ -442,6 +452,15 @@ story += table(["Control", "Range", "Default", "What it does"], [
      "Output level of the generated sub. At the bottom of the range it reads -inf and is silent."],
 ], CW)
 
+story += [P("Quick-snap buttons", "h3")]
+story += [P("Two strips of one-touch values sit under the Carrier and Beat knobs. They write "
+            "straight to the same parameter the knob does, so there is one value and nothing for a "
+            "host to replay out of order; the button matching the current setting lights up. "
+            "Carrier offers <b>40</b> (Gamma), <b>111</b> (cell regeneration), <b>174</b>, "
+            "<b>285</b>, <b>432</b>, <b>444</b> and <b>528</b> Hz. Beat offers the brainwave bands: "
+            "<b>Delta</b> 2.5 Hz, <b>Theta</b> 6 Hz, <b>Alpha</b> 10 Hz, <b>Beta</b> 20 Hz and "
+            "<b>Gamma</b> 40 Hz.", "body")]
+
 story += [P("The carrier strip", "h3")]
 story += [P("The thin bar under the Carrier and Beat knobs is a log-scaled map of where the body "
             "reads vibration, with a marker showing the current setting. Fingertip vibrotactile "
@@ -509,6 +528,23 @@ story += table(["Control", "Range", "Default", "What it does"], [
      "only the generated sub is added."],
 ], CW)
 
+story += [P("Speaker Projection", "h2")]
+story += table(["Control", "Range", "Default", "What it does"], [
+    ["Voice For Playback System", "On / Off", "Off",
+     "Master switch. Off is a true bypass, not a neutral setting: the whole stage is skipped."],
+    ["Playback System",
+     "Headphones / Studio Monitors / Car System / Tactile Transducer / Phone / Laptop",
+     "Studio Monitors",
+     "Sets the protective high-pass corner and where the restored harmonics begin. The readout "
+     "beside the switch shows the corner in force."],
+    ["Restore Harmonics", "0 to 100 %", "0 %",
+     "How much of the generated harmonic series is mixed in. See section 7."],
+    ["Rattle Notch", "30 to 200 Hz, skewed", "70 Hz",
+     "Centre of the narrow dip that tames panel and trim buzz."],
+    ["Notch Depth", "-18 to 0 dB", "0 dB",
+     "Depth of that dip. At 0 the filter is skipped entirely rather than run at unity."],
+], CW)
+
 story += [P("Session", "h2")]
 story += table(["Control", "Range", "Default", "What it does"], [
     ["Length (min)", "0 (Off) to 60 min", "Off",
@@ -573,8 +609,60 @@ story += callout(
     "amplifier up. A transducer can be driven to damage with signal you cannot hear, and the audible "
     "cue that normally stops you from over-driving something is absent by design.")
 
-# ===========================================================  7 SESSION
-story += [P("7  The session clock and ramp", "h1")]
+# ===========================================================  7 PROJECTION
+story += [P("7  Speaker projection", "h1")]
+story += [P("A 45 Hz sub is a different object on each system it is played on, and the differences "
+            "are not a matter of taste. Headphones reproduce the fundamental directly. A nearfield "
+            "monitor reproduces most of it. A factory car door speaker reproduces almost none of "
+            "it, and what it cannot turn into sound it turns into cone excursion and panel buzz. A "
+            "phone has no output at all below about 120 Hz. This stage voices the finished mix for "
+            "whichever of those it is going to.", "body")]
+
+story += [P("What the target selector does", "h2")]
+story += [P("Choosing a playback system sets one thing directly: the corner of a protective "
+            "high-pass. Content below what the target can reproduce is not quiet, it is expensive - "
+            "it eats excursion, pushes the driver into distortion, and on a car door it is exactly "
+            "what rattles the trim. The corner comes from the target rather than from a second "
+            "knob, so there is no control that can disagree with it.", "body")]
+
+story += table(["Playback system", "High-pass", "Why"], [
+    ["Headphones", "15 Hz", "Reproduce everything; the filter only stops DC and infrasonic rumble."],
+    ["Studio Monitors", "30 Hz", "A typical nearfield is honest to about 40 Hz and useless below 30."],
+    ["Car System", "45 Hz",
+     "Factory door speakers roll off hard under 60 Hz. Below 45 is excursion and trim buzz, not sound."],
+    ["Tactile Transducer", "10 Hz", "A shaker wants the lowest content there is; take only DC."],
+    ["Phone / Laptop", "120 Hz",
+     "Nothing exists below that, and asking for it makes the driver distort what is above it."],
+], [1.5 * inch, 0.8 * inch, W - 2.3 * inch])
+
+story += [P("Harmonic restoration, or how a door speaker plays 45 Hz", "h2")]
+story += [P("Given the harmonics of a tone, the ear perceives a pitch at a fundamental that is not "
+            "physically present. That is the missing-fundamental effect, and it is what lets a sub "
+            "survive on a system that cannot reproduce it. The stage generates a distorted copy of "
+            "the low band - tanh for the odd harmonics, full-wave rectification for the even ones - "
+            "then filters that copy's own fundamental back out and mixes in what remains. A door "
+            "speaker that cannot move air at 45 Hz reproduces 90 and 135 Hz perfectly well, and the "
+            "listener hears the 45.", "body")]
+story += [P("Measured: with a 50 Hz tone and the control at 100 %, the second harmonic rises from "
+            "nothing to 0.051 and the third to 0.041, analysed over a whole number of cycles so "
+            "nothing leaks between bins.", "body")]
+
+story += [P("The rattle notch", "h2")]
+story += [P("Panel and trim buzz is narrow-band and sits where the enclosure resonates, typically "
+            "between 50 and 90 Hz in a car. A surgical dip there stops the buzz and leaves the rest "
+            "of the low end intact. It is a trade worth making: a resonance you cannot hear past is "
+            "worse than 6 dB less of one note. Find the frequency by ear with the depth at maximum, "
+            "then back the depth off to the least that stops the rattle.", "body")]
+
+story += callout(
+    "Projection is a destination, not an improvement",
+    "This stage makes a mix survive one system by giving something up on the others. Voicing for a "
+    "phone high-passes at 120 Hz, which on headphones simply deletes the sub you came for. Set the "
+    "target to the system you are actually checking on, and switch the stage off when you are "
+    "mixing rather than auditioning.")
+
+# ===========================================================  8 SESSION
+story += [P("8  The session clock and ramp", "h1")]
 story += [P("Set <b>Length</b> above zero and the generated and processed content fades in, holds, "
             "and fades out, then stops. The dry signal is deliberately untouched throughout: a track "
             "should not fade out because the session did.", "body")]
@@ -587,7 +675,7 @@ story += [P("With <b>Ramp Over Session</b> on, the beat offset and the pulse rat
             "and the targets stay editable while it runs.", "body")]
 
 # ===========================================================  8 METERS
-story += [P("8  Reading the meters", "h1")]
+story += [P("9  Reading the meters", "h1")]
 story += table(["Readout", "Where", "What it tells you"], [
     ["Vectorscope", "Centre display, left",
      "Incoming frames rotated 45 degrees, so a mono-compatible signal draws a vertical line and "
@@ -616,8 +704,8 @@ story += callout(
 
 
 # ===========================================================  9 PRESETS
-story += [P("9  Factory presets", "h1")]
-story += [P("Eight presets ship with the plug-in, selectable from the top bar or from the host's "
+story += [P("10  Factory presets", "h1")]
+story += [P("Nine presets ship with the plug-in, selectable from the top bar or from the host's "
             "own program list. Every preset writes every parameter, so loading one never depends on "
             "what was loaded before it.", "body")]
 
@@ -649,14 +737,18 @@ story += table(["Preset", "What it is for", "Notable settings"], [
      "Pulse 0.0917 Hz (5.5/min), carrier 108 Hz, session 12 min"],
     ["Tactile Body Bed",
      "Transducer-first: the carrier sits in the band every shaker reproduces and the audible layer "
-     "stays low so the felt part leads.",
+     "stays low so the felt part leads. Voiced for a transducer.",
      "Carrier 55 Hz, isochronic 8 Hz, tactile 20-90 Hz at -3 dB"],
+    ["Car System Translation",
+     "For a factory car system. The carrier sits where a door speaker can actually move, restored "
+     "harmonics supply the octave below it, and a notch removes the band that makes trim buzz.",
+     "Carrier 82.5 Hz, monaural 6 Hz, harmonics 65 %, notch 72 Hz at -9 dB"],
 ], [1.45 * inch, 2.6 * inch, W - 4.05 * inch])
 
 story += [PageBreak()]
 
 # ===========================================================  10 USE CASES
-story += [P("10  Use cases, step by step", "h1")]
+story += [P("11  Use cases, step by step", "h1")]
 
 def recipe(title, intro, body_steps, tail=None):
     out = [P(title, "h2"), P(intro, "body")]
@@ -746,7 +838,7 @@ story += recipe(
 
 
 # ===========================================================  11 MIX SAFETY
-story += [P("11  Keeping the mix safe", "h1")]
+story += [P("12  Keeping the mix safe", "h1")]
 story += [P("Three things in this plug-in can quietly wreck a mix if they are left unwatched. Each "
             "has a control and a readout.", "body")]
 
@@ -769,7 +861,7 @@ story += [P("Low-frequency energy you cannot hear", "h3"),
             "headphones or a sub before deciding the plug-in is doing nothing.", "body")]
 
 # ===========================================================  12 AUTOMATION
-story += [P("12  Automation, presets and saved state", "h1")]
+story += [P("13  Automation, presets and saved state", "h1")]
 story += bullets([
     "<b>Everything is automatable.</b> All 43 controls are host parameters. In FL Studio, "
     "right-click a knob and choose <i>Create automation clip</i>.",
@@ -784,7 +876,7 @@ story += bullets([
 ])
 
 # ===========================================================  13 TROUBLESHOOTING
-story += [P("13  Troubleshooting", "h1")]
+story += [P("14  Troubleshooting", "h1")]
 story += table(["Symptom", "Cause and fix"], [
     ["The plug-in does not appear after scanning",
      "Tick <b>Verify plugins</b> and rescan; FL caches its plug-in list. Check the install folder is "
@@ -820,12 +912,12 @@ story += table(["Item", "Value"], [
     ["Formats", "VST3 and Standalone on all platforms; Audio Unit additionally on macOS"],
     ["Framework", "JUCE 8.0.15, C++20, CMake"],
     ["Channels", "Mono or stereo main bus; optional second stereo bus for the tactile send"],
-    ["Parameters", "43, all host-automatable"],
-    ["Factory presets", "8"],
+    ["Parameters", "48, all host-automatable"],
+    ["Factory presets", "9"],
     ["Latency", "None reported; no lookahead and no oversampling"],
     ["Real-time safety", "No heap allocation, no locks and no blocking calls in the audio callback"],
     ["Smoothing", "20 ms linear ramp on every audible parameter"],
-    ["Editor", "920 x 754 at design size, resizable with a locked aspect ratio"],
+    ["Editor", "920 x 940 at design size, opening at 85 % of it, resizable with a locked aspect ratio"],
 ], [1.5 * inch, W - 1.5 * inch])
 
 story += [P("Measured behaviour", "h2")]
@@ -850,7 +942,12 @@ story += table(["Check", "Measured"], [
     ["Tactile band-pass", "50 Hz passes at 0.322 RMS; 600 Hz rejected to 0.013, about 27 dB down"],
     ["Tactile Only routing", "Main bus 0.000000 RMS, tactile bus 0.322 RMS"],
     ["Loudness meter against a -20 dBFS 997 Hz tone", "-20.26 LUFS-M"],
-    ["All eight factory presets", "Finite output, peaks between -10.3 and -3.6 dBFS"],
+    ["Protective high-pass, Phone / Laptop target", "40 Hz attenuated by 19.2 dB"],
+    ["Harmonic restoration from a 50 Hz tone",
+     "Second harmonic 0.051 and third 0.041, from nothing"],
+    ["Rattle notch set to -12 dB", "-12.00 dB at the notch frequency"],
+    ["Projection switched off", "Bit-for-bit bypass"],
+    ["All nine factory presets", "Finite output, peaks between -9.3 and -3.6 dBFS"],
     ["State round-trip", "Values restored exactly"],
 ], [2.9 * inch, W - 2.9 * inch])
 

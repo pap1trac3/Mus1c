@@ -11,7 +11,7 @@
 namespace SomaticPulse::ParamID
 {
     // --- Binaural sub-oscillator -------------------------------------------
-    // The carrier and beat "quick-snap" selectors are UI controls, not
+    // The carrier and beat "quick-snap" buttons are UI controls, not
     // parameters: they only ever write to carrierHz / beatHz. Making them
     // automatable too would mean two parameters that can disagree about the
     // same frequency, and a host replaying them in either order.
@@ -60,6 +60,13 @@ namespace SomaticPulse::ParamID
     inline constexpr auto tactileLevelDb = "tactile_level_db";
     inline constexpr auto tactileHpHz    = "tactile_hp_hz";
     inline constexpr auto tactileLpHz    = "tactile_lp_hz";
+
+    // --- Speaker projection -------------------------------------------------
+    inline constexpr auto projEnable    = "proj_enable";
+    inline constexpr auto projTarget    = "proj_target";
+    inline constexpr auto projHarmonics = "proj_harmonics";
+    inline constexpr auto projRattleHz  = "proj_rattle_hz";
+    inline constexpr auto projRattleDb  = "proj_rattle_db";
 
     // --- Mix, dynamics and phase safety ------------------------------------
     inline constexpr auto duckEnable    = "duck_enable";
