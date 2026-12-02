@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(KaliqueVocalLab VERSION 0.5.0 LANGUAGES C CXX)
+project(KaliqueVocalLab VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -123,7 +123,15 @@ juce_generate_juce_header(KaliqueVocalLab)
 
 # presets.json is the source of truth and is embedded in the binary, so the
 # plug-in still has all 36 presets when the file is not on disk.
-juce_add_binary_data(KaliqueVocalLabData SOURCES presets.json)
+#
+# The two typefaces are embedded for the same reason: a plug-in cannot rely
+# on a font being installed on someone else's machine, and a silent fallback
+# to the system sans would quietly undo the interface design. Both are SIL
+# OFL 1.1 and their licences ship in Assets/ beside them.
+juce_add_binary_data(KaliqueVocalLabData SOURCES
+    presets.json
+    Assets/SpaceGrotesk-Bold.otf
+    Assets/Inter-Regular.otf)
 set_target_properties(KaliqueVocalLabData PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 target_sources(KaliqueVocalLab PRIVATE
@@ -132,6 +140,13 @@ target_sources(KaliqueVocalLab PRIVATE
     Source/Presets.cpp
     Source/PitchCorrector.cpp
     Source/VocalChain.cpp
+    Source/UI/Theme.cpp
+    Source/UI/ClassicView.cpp
+    Source/UI/LiquidView.cpp
+    Source/UI/LiquidOrb.cpp
+    Source/UI/PresetBubbles.cpp
+    Source/UI/SmallOrb.cpp
+    Source/UI/MinimalSlider.cpp
     Source/UI/LookAndFeel.cpp
     Source/UI/Meters.cpp
     Source/UI/EQCurve.cpp

@@ -62,15 +62,17 @@ level, DC, NaN, latency, bypass clicks, pitch snapping, the dynamic EQ and
 the analyser. Both exit non-zero on failure, so they drop straight into CI.
 See `TEST-REPORT.md` for the last recorded run.
 
-The same harness can render the editor to a PNG with audio flowing through
-it, which is how the interface gets checked on a machine with no sound card:
+The C++ harness builds a window for its interface tests, so on a headless
+Linux box run it under `xvfb-run`. It can also render all four interface
+states to PNGs with audio flowing through them, which is how the interface
+gets checked on a machine with no sound card:
 
 ```bash
-./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
+xvfb-run ./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
 ```
 
-On a headless Linux box it needs a display to draw into; `xvfb-run` is
-enough.
+That writes `liquid-light`, `liquid-light-details`, `liquid-dark-details`
+and `classic`.
 
 ## If the build fails
 

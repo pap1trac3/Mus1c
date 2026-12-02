@@ -414,6 +414,26 @@ float KaliqueVocalLabProcessor::getLiveEqMagnitudeDb (float hz) const
     return VocalChain::eqMagnitudeDb (hz, rate, eq);
 }
 
+void KaliqueVocalLabProcessor::getEqMagnitudesDb (const float* frequencies, float* out,
+                                                  int count) const
+{
+    const auto rate = getSampleRate() > 1000.0 ? getSampleRate() : 48000.0;
+    VocalChain::eqMagnitudesDb (frequencies, out, count, rate, staticEqSettings());
+}
+
+void KaliqueVocalLabProcessor::getLiveEqMagnitudesDb (const float* frequencies, float* out,
+                                                      int count) const
+{
+    auto eq = staticEqSettings();
+    eq.lowGainDb      = chain.getAppliedGainDb (VocalChain::Low);
+    eq.lowMidGainDb   = chain.getAppliedGainDb (VocalChain::LowMid);
+    eq.presenceGainDb = chain.getAppliedGainDb (VocalChain::Presence);
+    eq.airGainDb      = chain.getAppliedGainDb (VocalChain::Air);
+
+    const auto rate = getSampleRate() > 1000.0 ? getSampleRate() : 48000.0;
+    VocalChain::eqMagnitudesDb (frequencies, out, count, rate, eq);
+}
+
 bool KaliqueVocalLabProcessor::isEqDynamic() const
 {
     return *raw.dynLow > 0.5f || *raw.dynLowMid > 0.5f
@@ -584,6 +604,71 @@ std::vector<std::pair<juce::String, float>> KaliqueVocalLabProcessor::captureCur
 
 juce::String KaliqueVocalLabProcessor::getCurrentPresetId() const       { return currentPresetId; }
 void KaliqueVocalLabProcessor::setCurrentPresetId (const juce::String& id) { currentPresetId = id; }
+
+// ---------------------------------------------------------------------------
+void KaliqueVocalLabProcessor::beginMorph()
+{
+    morphBase = captureCurrentValues();
+}
+
+void KaliqueVocalLabProcessor::setMorph (const juce::String& presetId, float amount)
+{
+    const auto* target = PresetLibrary::getPresetById (presetId);
+
+    if (target == nullptr || morphBase.empty())
+        return;
+
+    const auto blend = juce::jlimit (0.0f, 1.0f, amount);
+
+    for (const auto& base : morphBase)
+    {
+        auto* parameter = parameters.getParameter (
+            [&base]
+            {
+                for (const auto& entry : ParamID::presetKeyMap)
+                    if (base.first == entry.jsonKey)
+                        return juce::String (entry.paramId);
+
+                return juce::String();
+            }());
+
+        if (parameter == nullptr)
+            continue;
+
+        auto wanted = base.second;
+
+        for (const auto& value : target->values)
+        {
+            if (value.first == base.first)
+            {
+                // Linear in the parameter's own units, which for the gain
+                // controls means linear in decibels - the scale a producer
+                // hears a blend on.
+                wanted = base.second + blend * (value.second - base.second);
+                break;
+            }
+        }
+
+        parameter->setValueNotifyingHost (parameter->convertTo0to1 (wanted));
+    }
+}
+
+void KaliqueVocalLabProcessor::endMorph()
+{
+    morphBase.clear();
+}
+
+// ---------------------------------------------------------------------------
+juce::var KaliqueVocalLabProcessor::getUiProperty (const juce::Identifier& name,
+                                                   const juce::var& fallback) const
+{
+    return parameters.state.getProperty (name, fallback);
+}
+
+void KaliqueVocalLabProcessor::setUiProperty (const juce::Identifier& name, const juce::var& value)
+{
+    parameters.state.setProperty (name, value, nullptr);
+}
 
 // ---------------------------------------------------------------------------
 void KaliqueVocalLabProcessor::getStateInformation (juce::MemoryBlock& destData)

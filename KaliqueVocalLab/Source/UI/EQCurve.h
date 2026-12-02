@@ -3,6 +3,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "Theme.h"
+
 #include <array>
 #include <vector>
 
@@ -43,6 +45,16 @@ public:
     /** Called from the editor's 30 Hz timer. */
     void refresh();
 
+    /**
+        Switches the display to a Theme's palette.
+
+        Null means the Classic view's dark palette. With a theme set the
+        curve also draws thinner and quieter, because in Minimal Liquid it
+        shares a white card with eight sliders rather than owning a panel
+        of its own.
+    */
+    void setTheme (const Theme* t) { theme = t; repaint(); }
+
     void paint (juce::Graphics&) override;
 
     void mouseDown (const juce::MouseEvent&) override;
@@ -71,8 +83,18 @@ private:
 
     juce::RangedAudioParameter* gainParameterFor (int band) const;
 
-    KaliqueVocalLabProcessor& processor;
+    juce::Colour colourBackground() const;
+    juce::Colour colourGrid() const;
+    juce::Colour colourText() const;
+    juce::Colour colourMuted() const;
+    juce::Colour colourAccent() const;
+    juce::Colour colourAlert() const;
+    bool minimal() const { return theme != nullptr; }
 
+    KaliqueVocalLabProcessor& processor;
+    const Theme* theme = nullptr;
+
+    std::array<float, (size_t) numPoints> frequencies {};
     std::array<float, (size_t) numPoints> staticCurve {};
     std::array<float, (size_t) numPoints> liveCurve {};
     std::array<float, (size_t) numPoints> analyser {};

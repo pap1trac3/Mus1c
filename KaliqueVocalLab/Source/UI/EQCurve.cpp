@@ -17,8 +17,44 @@ namespace
                                     ParamID::presenceGain, ParamID::airGain };
 }
 
+juce::Colour EQCurve::colourBackground() const
+{
+    // In the minimal theme the curve sits on the drawer's own white card,
+    // so it paints no ground of its own: a second panel inside a panel is
+    // exactly the box-in-a-box the design set out to avoid.
+    return theme != nullptr ? theme->card : Palette::background;
+}
+
+juce::Colour EQCurve::colourGrid() const
+{
+    return theme != nullptr ? theme->grid : Palette::outline.withAlpha (0.7f);
+}
+
+juce::Colour EQCurve::colourText() const
+{
+    return theme != nullptr ? theme->text : Palette::text;
+}
+
+juce::Colour EQCurve::colourMuted() const
+{
+    return theme != nullptr ? theme->textMuted : Palette::textDim;
+}
+
+juce::Colour EQCurve::colourAccent() const
+{
+    return theme != nullptr ? theme->accent : Palette::accent;
+}
+
+juce::Colour EQCurve::colourAlert() const
+{
+    return theme != nullptr ? theme->delay : Palette::warning;
+}
+
 EQCurve::EQCurve (KaliqueVocalLabProcessor& p) : processor (p)
 {
+    for (int i = 0; i < numPoints; ++i)
+        frequencies[(size_t) i] = frequencyAt (i);
+
     staticCurve.fill (0.0f);
     liveCurve.fill (0.0f);
     analyser.fill (analyserFloorDb);
@@ -140,23 +176,30 @@ void EQCurve::refresh()
         }
     }
 
+    // One call per curve, not one per point: each point used to rebuild all
+    // five filters, which was 800 reference-counted allocations per curve
+    // per frame and by some way the most expensive thing the editor did.
+    std::array<float, (size_t) numPoints> wanted {};
+
+    processor.getEqMagnitudesDb (frequencies.data(), wanted.data(), numPoints);
+
     for (int i = 0; i < numPoints; ++i)
     {
-        const auto hz = frequencyAt (i);
-
-        const auto staticValue = processor.getEqMagnitudeDb (hz);
-
-        if (std::abs (staticValue - staticCurve[(size_t) i]) > 0.02f)
+        if (std::abs (wanted[(size_t) i] - staticCurve[(size_t) i]) > 0.02f)
         {
-            staticCurve[(size_t) i] = staticValue;
+            staticCurve[(size_t) i] = wanted[(size_t) i];
             changed = true;
         }
+    }
 
-        const auto liveValue = dynamic ? processor.getLiveEqMagnitudeDb (hz) : staticValue;
+    if (dynamic)
+        processor.getLiveEqMagnitudesDb (frequencies.data(), wanted.data(), numPoints);
 
-        if (std::abs (liveValue - liveCurve[(size_t) i]) > 0.02f)
+    for (int i = 0; i < numPoints; ++i)
+    {
+        if (std::abs (wanted[(size_t) i] - liveCurve[(size_t) i]) > 0.02f)
         {
-            liveCurve[(size_t) i] = liveValue;
+            liveCurve[(size_t) i] = wanted[(size_t) i];
             changed = true;
         }
     }
@@ -217,11 +260,14 @@ void EQCurve::paint (juce::Graphics& g)
     const auto bounds = getLocalBounds().toFloat().reduced (1.0f);
     const auto plot = plotArea();
 
-    g.setColour (Palette::background);
-    g.fillRoundedRectangle (bounds, 4.0f);
+    if (! minimal())
+    {
+        g.setColour (colourBackground());
+        g.fillRoundedRectangle (bounds, 4.0f);
+    }
 
     // --- grid ---------------------------------------------------------------
-    g.setColour (Palette::outline.withAlpha (0.7f));
+    g.setColour (colourGrid());
 
     for (const auto db : { -12.0f, -6.0f, 6.0f, 12.0f })
         g.fillRect (plot.getX(), yForDb (db), plot.getWidth(), 1.0f);
@@ -232,10 +278,10 @@ void EQCurve::paint (juce::Graphics& g)
     {
         const auto x = xForHz (hz);
 
-        g.setColour (Palette::outline.withAlpha (0.7f));
+        g.setColour (colourGrid());
         g.fillRect (x, plot.getY(), 1.0f, plot.getHeight());
 
-        g.setColour (Palette::textDim);
+        g.setColour (colourMuted());
         g.drawText (hz >= 1000.0f ? juce::String (juce::roundToInt (hz / 1000.0f)) + "k"
                                   : juce::String (juce::roundToInt (hz)),
                     juce::Rectangle<float> (x + 2.0f, plot.getBottom() - 11.0f, 26.0f, 10.0f),
@@ -267,11 +313,11 @@ void EQCurve::paint (juce::Graphics& g)
 
         // Behind the curve and well under it in weight: this is context for
         // the decision, not the decision.
-        g.setColour (Palette::text.withAlpha (0.13f));
+        g.setColour (colourText().withAlpha (minimal() ? 0.10f : 0.13f));
         g.fillPath (spectrum);
     }
 
-    g.setColour (Palette::text.withAlpha (0.35f));
+    g.setColour (colourText().withAlpha (0.35f));
     g.fillRect (plot.getX(), plot.getCentreY(), plot.getWidth(), 1.0f);
 
     // --- curves -------------------------------------------------------------
@@ -300,7 +346,7 @@ void EQCurve::paint (juce::Graphics& g)
     fill.lineTo (plot.getX(), plot.getCentreY());
     fill.closeSubPath();
 
-    g.setColour (Palette::accent.withAlpha (0.18f));
+    g.setColour (colourAccent().withAlpha (minimal() ? 0.12f : 0.18f));
     g.fillPath (fill);
 
     if (dynamic)
@@ -310,7 +356,7 @@ void EQCurve::paint (juce::Graphics& g)
         // one, so a second line never appears without meaning something.
         const auto ghost = buildPath (staticCurve);
 
-        g.setColour (Palette::text.withAlpha (0.28f));
+        g.setColour (colourText().withAlpha (0.28f));
 
         juce::PathStrokeType dashed (1.0f);
         const float dashes[] = { 4.0f, 3.0f };
@@ -319,15 +365,17 @@ void EQCurve::paint (juce::Graphics& g)
         g.fillPath (dashedPath);
     }
 
-    g.setColour (Palette::accent);
-    g.strokePath (live, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved));
+    g.setColour (colourAccent());
+    g.strokePath (live, juce::PathStrokeType (minimal() ? 1.4f : 1.8f,
+                                              juce::PathStrokeType::curved));
 
     // --- handles ------------------------------------------------------------
     for (int band = 0; band < numBands; ++band)
     {
         const auto centre = handleCentre (band);
         const auto active = band == draggedBand || band == hoveredBand;
-        const auto radius = active ? handleRadius + 1.5f : handleRadius;
+        const auto base = minimal() ? handleRadius - 1.0f : handleRadius;
+        const auto radius = active ? base + 1.5f : base;
 
         // A ring that fills as the band's detector finds energy: when a band
         // is dynamic, this is the thing that tells you it is about to move.
@@ -338,14 +386,14 @@ void EQCurve::paint (juce::Graphics& g)
                                 0.0f, juce::MathConstants<float>::twoPi * bandExcess[(size_t) band],
                                 true);
 
-            g.setColour (Palette::warning.withAlpha (0.85f));
+            g.setColour (colourAlert().withAlpha (0.85f));
             g.strokePath (ring, juce::PathStrokeType (2.0f));
         }
 
-        g.setColour (Palette::background);
+        g.setColour (colourBackground());
         g.fillEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f);
 
-        g.setColour (active ? Palette::text : Palette::accent);
+        g.setColour (active ? colourText() : colourAccent());
         g.drawEllipse (centre.x - radius, centre.y - radius, radius * 2.0f, radius * 2.0f, 2.0f);
     }
 
@@ -353,7 +401,7 @@ void EQCurve::paint (juce::Graphics& g)
     {
         const auto band = draggedBand >= 0 ? draggedBand : hoveredBand;
 
-        g.setColour (Palette::text);
+        g.setColour (colourText());
         g.setFont (10.0f);
         g.drawText (juce::String (bandNames[band]) + "  "
                         + juce::String (bandGainDb[(size_t) band], 1) + " dB",
@@ -361,8 +409,11 @@ void EQCurve::paint (juce::Graphics& g)
                     juce::Justification::centredRight, false);
     }
 
-    g.setColour (Palette::outline);
-    g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+    if (! minimal())
+    {
+        g.setColour (Palette::outline);
+        g.drawRoundedRectangle (bounds, 4.0f, 1.0f);
+    }
 }
 
 // ---------------------------------------------------------------------------

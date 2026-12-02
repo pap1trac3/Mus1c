@@ -445,23 +445,34 @@ void VocalChain::updateReverb()
     reverb.setParameters (p);
 }
 
-float VocalChain::eqMagnitudeDb (float frequency, double sampleRate, const EqSettings& eq)
+void VocalChain::eqMagnitudesDb (const float* frequencies, float* magnitudesDb, int count,
+                                 double sampleRate, const EqSettings& eq)
 {
-    auto magnitude = 1.0;
-
-    const auto evaluate = [frequency, sampleRate, &magnitude] (const Coefficients::Ptr& c)
-    {
-        if (c != nullptr)
-            magnitude *= c->getMagnitudeForFrequency (frequency, sampleRate);
+    const Coefficients::Ptr bands[] = {
+        Coefficients::makeHighPass (sampleRate, juce::jmax (10.0f, eq.highPassHz), 0.7071f),
+        Coefficients::makeLowShelf (sampleRate, bandFrequency (Low), 0.7f, dbToGain (eq.lowGainDb)),
+        Coefficients::makePeakFilter (sampleRate, bandFrequency (LowMid), 1.0f, dbToGain (eq.lowMidGainDb)),
+        Coefficients::makePeakFilter (sampleRate, bandFrequency (Presence), 1.0f, dbToGain (eq.presenceGainDb)),
+        Coefficients::makeHighShelf (sampleRate, bandFrequency (Air), 0.7f, dbToGain (eq.airGainDb))
     };
 
-    evaluate (Coefficients::makeHighPass (sampleRate, juce::jmax (10.0f, eq.highPassHz), 0.7071f));
-    evaluate (Coefficients::makeLowShelf (sampleRate, 200.0f, 0.7f, dbToGain (eq.lowGainDb)));
-    evaluate (Coefficients::makePeakFilter (sampleRate, 350.0f, 1.0f, dbToGain (eq.lowMidGainDb)));
-    evaluate (Coefficients::makePeakFilter (sampleRate, 4000.0f, 1.0f, dbToGain (eq.presenceGainDb)));
-    evaluate (Coefficients::makeHighShelf (sampleRate, 11000.0f, 0.7f, dbToGain (eq.airGainDb)));
+    for (int i = 0; i < count; ++i)
+    {
+        auto magnitude = 1.0;
 
-    return (float) juce::Decibels::gainToDecibels (magnitude, -36.0);
+        for (const auto& band : bands)
+            if (band != nullptr)
+                magnitude *= band->getMagnitudeForFrequency (frequencies[i], sampleRate);
+
+        magnitudesDb[i] = (float) juce::Decibels::gainToDecibels (magnitude, -36.0);
+    }
+}
+
+float VocalChain::eqMagnitudeDb (float frequency, double sampleRate, const EqSettings& eq)
+{
+    float result = 0.0f;
+    eqMagnitudesDb (&frequency, &result, 1, sampleRate, eq);
+    return result;
 }
 
 // ---------------------------------------------------------------------------

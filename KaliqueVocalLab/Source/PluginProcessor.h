@@ -63,6 +63,31 @@ public:
     juce::String getCurrentPresetId() const;
     void setCurrentPresetId (const juce::String& id);
 
+    /**
+        Blending one preset into another, live.
+
+        beginMorph takes a snapshot of where the 32 preset parameters are
+        now; setMorph writes a blend of that snapshot and the named preset;
+        endMorph drops the snapshot. Dragging back out of the orb returns
+        amount to 0 and therefore returns every value to exactly where it
+        started, which is what makes the gesture safe to explore with.
+    */
+    void beginMorph();
+    void setMorph (const juce::String& presetId, float amount);
+    void endMorph();
+
+    /**
+        Interface preferences, stored in the state tree rather than as
+        parameters.
+
+        A theme choice is not automation: it has no business in a host's
+        parameter list, where it would show up in automation lanes and in
+        every generic editor. The state tree still saves and restores with
+        the project, which is the part that matters.
+    */
+    juce::var getUiProperty (const juce::Identifier& name, const juce::var& fallback) const;
+    void setUiProperty (const juce::Identifier& name, const juce::var& value);
+
     float getInputLevelDb() const noexcept  { return inputLevelDb.load (std::memory_order_relaxed); }
     float getOutputLevelDb() const noexcept { return outputLevelDb.load (std::memory_order_relaxed); }
     float getGainReductionDb() const noexcept { return chain.getGainReductionDb(); }
@@ -71,6 +96,10 @@ public:
 
     /** The curve the EQ is applying right now, dynamics included. */
     float getLiveEqMagnitudeDb (float hz) const;
+
+    /** Both curves at many frequencies, with the filters built only once. */
+    void getEqMagnitudesDb (const float* frequencies, float* out, int count) const;
+    void getLiveEqMagnitudesDb (const float* frequencies, float* out, int count) const;
 
     /** True while at least one band has its Dynamic control up. */
     bool isEqDynamic() const;
@@ -176,6 +205,7 @@ private:
     std::atomic<float> outputLevelDb { -100.0f };
 
     juce::String currentPresetId;
+    std::vector<std::pair<juce::String, float>> morphBase;
     int currentProgram = 0;
     double hostBpm = 120.0;
 

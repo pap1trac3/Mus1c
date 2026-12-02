@@ -1,4 +1,4 @@
-# Kalique Vocal Lab 0.5.0 — test report
+# Kalique Vocal Lab 0.7.0 — test report
 
 Everything below was run on the machine that built the project. Where a check
 could not be run, it says so and says why; nothing is marked PASS on the
@@ -14,7 +14,7 @@ strength of reading the code.
 | JUCE | 7.0.12 |
 | Rubber Band | v3.3.0, single-translation-unit build |
 | Date | 2 December 2026 |
-| Plug-in version | 0.5.0 (preset library still 0.4.0 — its format did not change) |
+| Plug-in version | 0.7.0 (preset library still 0.4.0 — its format did not change) |
 
 ## Section 10 checklist
 
@@ -68,7 +68,47 @@ band acting.
 | Analyser: the loudest bin is the tone | **PASS** | 1007.8 Hz for a 1 kHz tone, 23.4 Hz bins |
 | Analyser: magnitude is calibrated | **PASS** | −13.7 dB for a −12 dBFS tone |
 
-**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 32 / 32.
+### Interface (0.7.0, Minimal Liquid)
+
+Every one of these drives the real components with synthesised pointer
+events, so the gestures are exercised rather than assumed. They need a
+display to build into; under `xvfb-run` that is enough.
+
+| Check | Result | Measured |
+|---|---|---|
+| Minimal Liquid is the default interface | **PASS** | liquid view built |
+| Orb: dragging up raises autotune | **PASS** | 20 % → 70.0 % over half a sweep |
+| Orb: tap toggles autotune and remembers the setting | **PASS** | off at 0 %, back at 70 % |
+| Orb: dragging right hardens the retune speed | **PASS** | 60 ms → 35 ms over a quarter sweep |
+| Small orbs: drag changes the effect, tap bypasses and restores | **PASS** | all four: reverb, delay, chorus, doubling |
+| Morph: halfway is halfway | **PASS** | 12.0 → 25.0 → 38.0 % reverb |
+| Morph: backing out restores the original exactly | **PASS** | 12.000 % against 12.000 % |
+| Morph: all the way is the target preset | **PASS** | 38.0 % against 38.0 % |
+| Details drawer opens, makes room, and closes again | **PASS** | 640 → 908 → 640 px tall |
+| Dark mode, Reduce Motion and Classic Mode all take effect | **PASS** | stored in the state tree, view swapped both ways |
+| **The interface changes no audio at all** | **PASS** | bit-identical over 40 960 samples |
+| Frame: state update only | **PASS** | 0.07 ms of a 16.7 ms budget (0.4 %) |
+| Frame: full window repaint | **PASS** | 4.35 ms of a 16.7 ms budget (26 %) |
+| Frame: full repaint, Reduce Motion | **PASS** | 3.30 ms of a 16.7 ms budget (20 %) |
+
+The audio check is the one that matters most: two processors fed the same
+signal through the same preset, one with an editor open and driven at frame
+rate and the other with none, come out sample-for-sample identical. The
+interface is a skin, and that is now a measured fact rather than an
+intention.
+
+The frame figures were measured with the clock around the interface only.
+An earlier version of the test timed the audio rendering inside the same
+loop and reported 3.86 ms for a state update that actually costs 0.07 ms —
+two thirds of the figure was the 16 ms of audio being rendered per frame.
+
+The full-repaint figure is a deliberate worst case: `createComponentSnapshot`
+rasterises all 640 000 pixels every frame, where a host repaints only what
+changed. The view marks the header and the voice pill dirty each frame and
+the whole window only twelve times a second, which is when the background
+blobs have moved somewhere worth seeing.
+
+**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 46 / 46.
 
 ## The two results that are not a plain pass
 
@@ -175,7 +215,20 @@ Recorded because each one would have shipped silently.
    captions until they truncated to `Low...` and `DYN...`. It now returns
    the label's own font.
 
-Numbers 4 to 6 were all found by rendering the editor and looking at it,
+7. **The EQ curve built 1 600 filter objects per frame.** `eqMagnitudeDb`
+   took one frequency and built all five sets of coefficients to evaluate
+   it, and the curve called it 160 times for each of two curves — every
+   one of those `makeHighPass` calls allocating a reference-counted object,
+   on the message thread, sixty times a second. The filters are now built
+   once per curve and evaluated across the whole axis.
+
+8. **The analyser never ran in the new interface.** Only Classic Mode
+   switched the spectrum tap on, so the Minimal Liquid EQ drew its curves
+   over an empty spectrum. It now switches on with the drawer and off
+   again when it closes, which also keeps the saving: no window open, no
+   analyser, no cost.
+
+Numbers 4 to 8 were all found by rendering the editor and looking at it,
 which is why `KaliqueVocalLabVerify --screenshot <dir>` exists: it drives
 the processor and the editor together and writes a PNG, so the interface
 can be checked with real audio flowing through it on a machine with no
@@ -187,10 +240,12 @@ sound card.
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 python3 Tests/test_presets.py
-./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify
 
-# and, to look at the interface with audio running through it
-./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
+# the interface tests build a window, so on a headless box:
+xvfb-run ./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify
+
+# and, to look at all four interface states with audio running through them
+xvfb-run ./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
 ```
 
 Both test programs exit non-zero on failure.

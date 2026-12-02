@@ -116,6 +116,18 @@ public:
     */
     static float eqMagnitudeDb (float frequency, double sampleRate, const EqSettings&);
 
+    /**
+        The response at many frequencies at once.
+
+        Worth its own entry point because building the coefficients is what
+        costs: makeHighPass and friends each allocate a reference-counted
+        object, so evaluating a 160-point curve one frequency at a time
+        meant 800 allocations per curve per frame. Built once here, then
+        evaluated.
+    */
+    static void eqMagnitudesDb (const float* frequencies, float* magnitudesDb, int count,
+                                double sampleRate, const EqSettings&);
+
 private:
     using Coefficients = juce::dsp::IIR::Coefficients<float>;
     using StereoFilter = juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, Coefficients>;

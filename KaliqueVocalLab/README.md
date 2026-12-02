@@ -5,9 +5,9 @@ settings that make a modern rap or pop vocal sit in a beat are well known, so
 the plug-in should start from one of them and let you fix the three things
 that are wrong for your voice.
 
-36 presets, 32 parameters, 16 stages, real pitch correction, and a four-band
-EQ you can drag — with each band able to follow the signal instead of sitting
-at a fixed gain.
+36 presets, 32 parameters, 16 stages, real pitch correction, a four-band EQ
+you can drag — with each band able to follow the signal instead of sitting at
+a fixed gain — and an interface built around one chrome orb.
 
 ```
 Gate -> Auto Gain -> Input -> High Pass -> De-Esser -> 4-band EQ ->
@@ -15,9 +15,11 @@ Compressor -> Parallel Compressor -> Saturation -> Exciter ->
 PITCH CORRECTION -> Chorus -> Doubler -> Reverb -> Delay -> Width -> Output
 ```
 
-- **Version** 0.5.0
+- **Version** 0.7.0
 - **Formats** VST3, Standalone everywhere; AU additionally on macOS
 - **Latency** 512 samples, 10.7 ms at 48 kHz, constant
+- **Interface** Minimal Liquid by default, Classic Mode a click away — see
+  [UI-MIX-BC-v0.7-FINAL.md](UI-MIX-BC-v0.7-FINAL.md)
 - **Build** see [BUILD.md](BUILD.md) — two commands, no manual dependencies
 - **Test results** see [TEST-REPORT.md](TEST-REPORT.md)
 
@@ -141,24 +143,66 @@ account.
 
 ## The interface
 
-720 × 560, resizable between 640 × 460 and 1000 × 780. The EQ takes a share
-of the height rather than a fixed strip, so a taller window makes the EQ more
-usable instead of just spreading the knobs out.
+**Minimal Liquid**, 1000 × 640, resizable 820 × 580 to 1500 × 1100.
 
-- **Top bar** — searchable preset menu, A/B snapshots with a copy button,
-  Save, Bypass.
-- **Pitch strip** — the detected note, the frequency it is being moved to, and
-  a cents-offset bar, next to Amount, Retune and Formant and the key/scale
-  menus. A pitch corrector you cannot see working is a pitch corrector you
-  cannot trust.
-- **Three tabs** — *Main* holds the eight controls touched on every vocal;
-  *Space* holds reverb, delay, chorus and doubling; *Dynamics* holds the gate,
-  the compressor, parallel compression, the exciter and the ceiling.
-- **Meters** — input, gain reduction and output, refreshed at 30 Hz.
-- **EQ** — analyser, live and static curves, draggable handles, and the four
-  Dynamic amounts. See above.
+A near-white ground with pearl blobs drifting across it. The preset name set
+large, the artist and the three numbers that matter under it. Everything that
+is not needed right now is somewhere else.
 
-**Keyboard:** up and down step through presets, space toggles bypass.
+- **Preset bubbles.** Each preset is a circle with the artist's initials, the
+  name beneath. They drift. The loaded one is larger, chrome, and floats
+  higher. Click to load. Type in the search box to filter. Right-click to
+  favourite, and favourites sort to the front.
+- **The liquid orb**, 180 px, is the autotune control *and* the pitch
+  display. Drag up and down for Amount, left and right for Retune speed.
+  Click to toggle — it remembers where it was. Double-click for key and
+  scale. It shows the detected note, the cents offset and the amount, flows
+  faster when the voice is loud, and shifts iridescence with the pitch.
+- **Four effect orbs** ring it — Reverb, Delay, Chorus, Doubling. The orb's
+  size *is* the value, which is the whole reason they are orbs: four sizes
+  can be compared at a glance in a way four slider positions cannot. Drag up
+  for more, click to bypass and click again to bring it back.
+- **Drag a bubble onto the orb to morph.** How deep into the orb you drag is
+  how much of that preset blends in, applied live so you hear it. Drag back
+  out and every value returns exactly where it was.
+- **The Details drawer** holds Comp, Saturation, Air, Width, Gate, Exciter,
+  Parallel and Limiter as thin sliders, plus the EQ. Shut by default, with
+  the four main values summarised on the bar beside the button. Opening it
+  makes the window taller rather than covering the orb.
+- **Settings** has Dark mode, Reduce Motion and Classic Mode. All three are
+  saved with the project.
+
+**Classic Mode** is the 0.5.0 interface, kept whole: three tabs, every
+control visible at once, meters, and the same dynamic EQ. Denser, and some
+sessions want that.
+
+### The voice bar
+
+The pill at the bottom is built — chrome mic orb that swells with the input
+level, ripples travelling into the main orb while Talk is held — but **there
+is no speech recognition in this build**, and the bar says so on its face.
+The v0.7 brief assumed voice control already existed from a v0.5 that this
+plug-in never had. Adding it would mean a network service, which the
+original brief rules out, or shipping an offline model. See
+[UI-MIX-BC-v0.7-FINAL.md](UI-MIX-BC-v0.7-FINAL.md).
+
+### Typefaces
+
+Space Grotesk Bold and Inter are **embedded in the binary** rather than
+looked up by name — a plug-in cannot rely on a font being installed on
+someone else's machine, and a silent fallback to the system sans would
+quietly undo the design. Both are SIL OFL 1.1 and their licences ship in
+`Assets/`.
+
+### Rendering
+
+The orb is a metaball field rasterised in software, not an OpenGL shader.
+The brief asked for a shader with a static circle as the low-GPU fallback;
+this machine has no GPU, so a shader written here could not have been run
+and the fallback would have been the only path ever tested. Measured with
+audio flowing: the per-frame state update costs **0.07 ms** of a 16.7 ms
+frame, and a full software repaint of the entire window — more than a host
+ever asks for — costs **4.35 ms**. Reduce Motion brings that to 3.30 ms.
 
 ## What runs on the audio thread
 
@@ -197,6 +241,9 @@ No internet access, no telemetry, no analytics, no licence check.
   tap rather than a physical model.
 - The doubler and the delay are stereo effects; in a mono-out configuration
   they still work but the ping-pong delay collapses to a single tap.
+- **No voice control.** The bar is there and the ripples are real; the
+  speech engine is not. See above.
+- **The orb is software-rendered**, not an OpenGL shader. See above.
 - **The EQ band frequencies are fixed** at 200, 350, 4000 and 11000 Hz.
   Handles drag vertically only. Movable frequencies would change what a
   preset means, and the 36 presets were authored against these four.

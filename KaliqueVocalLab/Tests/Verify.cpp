@@ -815,6 +815,394 @@ double measureCpu (const char* label, bool pitchOn, bool dynamicOn = false, bool
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// Interface
+//
+// These drive the real components with synthesised pointer events, so the
+// drag and tap behaviour is checked rather than assumed. They need a display
+// to build the editor into; under Xvfb that is enough.
+// ---------------------------------------------------------------------------
+namespace ui
+{
+    juce::MouseEvent makeEvent (juce::Component& target, juce::Point<float> position,
+                                juce::Point<float> downPosition, int clicks, bool dragged)
+    {
+        auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto now = juce::Time::getCurrentTime();
+
+        return { source, position, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                 &target, &target, now, downPosition, now, clicks, dragged };
+    }
+
+    void drag (juce::Component& target, juce::Point<float> from, juce::Point<float> to)
+    {
+        target.mouseDown (makeEvent (target, from, from, 1, false));
+        target.mouseDrag (makeEvent (target, to, from, 1, true));
+        target.mouseUp (makeEvent (target, to, from, 1, true));
+    }
+
+    void tap (juce::Component& target, juce::Point<float> at)
+    {
+        target.mouseDown (makeEvent (target, at, at, 1, false));
+        target.mouseUp (makeEvent (target, at, at, 1, false));
+    }
+
+    float valueOf (KVL::KaliqueVocalLabProcessor& processor, const char* id)
+    {
+        if (auto* parameter = processor.getParameters().getParameter (id))
+            return parameter->convertFrom0to1 (parameter->getValue());
+
+        return 0.0f;
+    }
+}
+
+void testInterface()
+{
+    KVL::KaliqueVocalLabProcessor processor;
+    processor.setPlayConfigDetails (2, 2, 48000.0, 256);
+    processor.prepareToPlay (48000.0, 256);
+    processor.loadPresetById ("drake-toronto-clean");
+
+    std::unique_ptr<KVL::KaliqueVocalLabEditor> editor (
+        dynamic_cast<KVL::KaliqueVocalLabEditor*> (processor.createEditor()));
+
+    if (editor == nullptr)
+    {
+        report ("Interface: editor builds", false, "createEditor returned nothing usable");
+        return;
+    }
+
+    editor->setSize (1000, 640);
+
+    auto* view = editor->getLiquidView();
+
+    report ("Interface: Minimal Liquid is the default", view != nullptr,
+            view != nullptr ? juce::String ("liquid view built")
+                            : juce::String ("classic view built instead"));
+
+    if (view == nullptr)
+        return;
+
+    // --- the orb is the autotune control -----------------------------------
+    {
+        auto& orb = view->getOrb();
+        setParameter (processor, KVL::ParamID::autotuneAmt, 20.0f);
+
+        const auto height = (float) orb.getHeight();
+        const auto centre = orb.getLocalBounds().toFloat().getCentre();
+
+        // Half the orb's height upwards is half the range, by design.
+        ui::drag (orb, centre, centre.translated (0.0f, -height * 0.5f));
+
+        const auto after = ui::valueOf (processor, KVL::ParamID::autotuneAmt);
+
+        report ("Orb: dragging up raises autotune",
+                std::abs (after - 70.0f) < 4.0f,
+                "20 % before, " + juce::String (after, 1) + " % after half a sweep up");
+
+        // --- tap toggles and remembers --------------------------------------
+        ui::tap (orb, centre);
+        const auto off = ui::valueOf (processor, KVL::ParamID::autotuneAmt);
+
+        ui::tap (orb, centre);
+        const auto back = ui::valueOf (processor, KVL::ParamID::autotuneAmt);
+
+        report ("Orb: tap toggles autotune and remembers the setting",
+                off < 0.5f && std::abs (back - after) < 0.5f,
+                "off at " + juce::String (off, 1) + " %, back at " + juce::String (back, 1) + " %");
+
+        // --- sideways is retune speed ---------------------------------------
+        setParameter (processor, KVL::ParamID::autotuneSpeed, 60.0f);
+        ui::drag (orb, centre, centre.translated (height * 0.25f, 0.0f));
+
+        const auto speed = ui::valueOf (processor, KVL::ParamID::autotuneSpeed);
+
+        report ("Orb: dragging right hardens the retune speed",
+                speed < 60.0f,
+                "60 ms before, " + juce::String (speed, 1) + " ms after a quarter sweep right");
+    }
+
+    // --- the four effect orbs ----------------------------------------------
+    {
+        const char* const ids[] = { KVL::ParamID::reverbMix, KVL::ParamID::delayMix,
+                                    KVL::ParamID::chorusMix, KVL::ParamID::doublingMix };
+        const char* const names[] = { "Reverb", "Delay", "Chorus", "Doubling" };
+
+        juce::StringArray failures, detail;
+
+        for (int i = 0; i < 4; ++i)
+        {
+            auto& orb = view->getEffectOrb (i);
+            setParameter (processor, ids[i], 20.0f);
+
+            const auto centre = orb.getLocalBounds().toFloat().getCentre();
+            ui::drag (orb, centre, centre.translated (0.0f, -(float) orb.getHeight()));
+
+            const auto raised = ui::valueOf (processor, ids[i]);
+
+            ui::tap (orb, centre);
+            const auto bypassed = ui::valueOf (processor, ids[i]);
+
+            ui::tap (orb, centre);
+            const auto restored = ui::valueOf (processor, ids[i]);
+
+            if (! (raised > 60.0f && bypassed < 0.5f && std::abs (restored - raised) < 0.5f))
+                failures.add (names[i]);
+
+            detail.add (juce::String (names[i]) + " " + juce::String (juce::roundToInt (raised)) + "%");
+        }
+
+        report ("Small orbs: drag changes the effect, tap bypasses and restores",
+                failures.isEmpty(),
+                failures.isEmpty() ? detail.joinIntoString (", ")
+                                   : "failed: " + failures.joinIntoString (", "));
+    }
+
+    // --- morph --------------------------------------------------------------
+    {
+        processor.loadPresetById ("drake-toronto-clean");
+        const auto baseReverb = ui::valueOf (processor, KVL::ParamID::reverbMix);
+
+        const auto* target = KVL::PresetLibrary::getPresetById ("travis-astro-rage");
+        auto targetReverb = baseReverb;
+
+        if (target != nullptr)
+            for (const auto& value : target->values)
+                if (value.first == juce::String ("reverbMix"))
+                    targetReverb = value.second;
+
+        processor.beginMorph();
+        processor.setMorph ("travis-astro-rage", 0.5f);
+        const auto halfway = ui::valueOf (processor, KVL::ParamID::reverbMix);
+
+        processor.setMorph ("travis-astro-rage", 0.0f);
+        const auto returned = ui::valueOf (processor, KVL::ParamID::reverbMix);
+
+        processor.setMorph ("travis-astro-rage", 1.0f);
+        const auto whole = ui::valueOf (processor, KVL::ParamID::reverbMix);
+        processor.endMorph();
+
+        const auto expected = baseReverb + 0.5f * (targetReverb - baseReverb);
+
+        report ("Morph: halfway is halfway",
+                std::abs (halfway - expected) < 0.6f,
+                juce::String (baseReverb, 1) + " -> " + juce::String (halfway, 1)
+                + " -> " + juce::String (targetReverb, 1) + " % reverb");
+
+        // The gesture has to be safe to explore: dragging back out of the
+        // orb must put every value exactly where it was, not approximately.
+        report ("Morph: backing out restores the original exactly",
+                std::abs (returned - baseReverb) < 0.05f,
+                juce::String (returned, 3) + " % against " + juce::String (baseReverb, 3) + " %");
+
+        report ("Morph: all the way is the target preset",
+                std::abs (whole - targetReverb) < 0.6f,
+                juce::String (whole, 1) + " % against " + juce::String (targetReverb, 1) + " %");
+    }
+
+    // --- drawer and the three toggles --------------------------------------
+    {
+        const auto closedHeight = editor->getHeight();
+
+        editor->setDetailsOpen (true);
+        const auto openHeight = editor->getHeight();
+        const auto drawerVisible = view->isDetailsOpen();
+
+        editor->setDetailsOpen (false);
+        const auto closedAgain = editor->getHeight();
+
+        report ("Details drawer: opens, makes room, and closes again",
+                drawerVisible && openHeight > closedHeight && closedAgain == closedHeight,
+                juce::String (closedHeight) + " -> " + juce::String (openHeight)
+                + " -> " + juce::String (closedAgain) + " px tall");
+
+        editor->setDarkMode (true);
+        const auto darkStored = (bool) processor.getUiProperty ("uiDarkMode", false);
+
+        editor->setReduceMotion (true);
+        const auto motionStored = (bool) processor.getUiProperty ("uiReduceMotion", false);
+
+        editor->setClassicMode (true);
+        const auto classicStored = (bool) processor.getUiProperty ("uiClassicMode", false);
+        const auto classicBuilt = editor->getLiquidView() == nullptr;
+
+        editor->setClassicMode (false);
+        const auto backToLiquid = editor->getLiquidView() != nullptr;
+
+        editor->setDarkMode (false);
+        editor->setReduceMotion (false);
+
+        report ("Dark mode, Reduce Motion and Classic Mode all take effect",
+                darkStored && motionStored && classicStored && classicBuilt && backToLiquid,
+                "stored in the state tree and the view swapped both ways");
+    }
+
+    editor.reset();
+    processor.releaseResources();
+}
+
+/**
+    The interface must not change a single sample.
+
+    Two processors fed the same audio, one with an editor open and being
+    driven at frame rate and the other with none. Anything other than an
+    exact match would mean the display had reached into the signal path.
+*/
+void testInterfaceDoesNotTouchAudio()
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto blockSize = 256;
+    constexpr auto blocks = 160;
+
+    const auto input = [] (int i)
+    {
+        const auto t = (double) i / sampleRate;
+        return 0.3f * (float) (std::sin (juce::MathConstants<double>::twoPi * 196.0 * t)
+                               + 0.4 * std::sin (juce::MathConstants<double>::twoPi * 880.0 * t));
+    };
+
+    const auto renderWith = [&] (bool withEditor)
+    {
+        KVL::KaliqueVocalLabProcessor processor;
+        processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
+        processor.prepareToPlay (sampleRate, blockSize);
+        processor.loadPresetById ("travis-astro-rage");
+
+        std::unique_ptr<KVL::KaliqueVocalLabEditor> editor;
+
+        if (withEditor)
+        {
+            editor.reset (dynamic_cast<KVL::KaliqueVocalLabEditor*> (processor.createEditor()));
+
+            if (editor != nullptr)
+            {
+                editor->setSize (1000, 640);
+                editor->setDetailsOpen (true);
+            }
+        }
+
+        juce::AudioBuffer<float> buffer (2, blockSize);
+        juce::MidiBuffer midi;
+        std::vector<float> output;
+        output.reserve ((size_t) (blocks * blockSize));
+
+        for (int block = 0; block < blocks; ++block)
+        {
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto value = input (block * blockSize + i);
+                buffer.setSample (0, i, value);
+                buffer.setSample (1, i, value);
+            }
+
+            processor.processBlock (buffer, midi);
+
+            for (int i = 0; i < blockSize; ++i)
+                output.push_back (buffer.getSample (0, i));
+
+            if (editor != nullptr)
+                editor->refreshDisplays();
+        }
+
+        editor.reset();
+        processor.releaseResources();
+        return output;
+    };
+
+    const auto without = renderWith (false);
+    const auto with = renderWith (true);
+
+    auto worst = 0.0f;
+
+    for (size_t i = 0; i < juce::jmin (without.size(), with.size()); ++i)
+        worst = juce::jmax (worst, std::abs (without[i] - with[i]));
+
+    report ("Interface changes no audio at all",
+            without.size() == with.size() && worst == 0.0f,
+            worst == 0.0f ? juce::String ("bit-identical over 40960 samples")
+                          : "worst difference " + juce::String (dbOf (worst), 1) + " dBFS");
+}
+
+void measureFrameCost (const char* label, bool reduceMotion, bool repaintWindow)
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto blockSize = 256;
+    constexpr auto frames = 400;
+
+    KVL::KaliqueVocalLabProcessor processor;
+    processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
+    processor.prepareToPlay (sampleRate, blockSize);
+    processor.loadPresetById ("travis-astro-rage");
+
+    std::unique_ptr<KVL::KaliqueVocalLabEditor> editor (
+        dynamic_cast<KVL::KaliqueVocalLabEditor*> (processor.createEditor()));
+
+    if (editor == nullptr)
+        return;
+
+    editor->setSize (1000, 640);
+    editor->setDetailsOpen (true);
+    editor->setReduceMotion (reduceMotion);
+
+    juce::AudioBuffer<float> buffer (2, blockSize);
+    juce::MidiBuffer midi;
+    auto position = 0;
+
+    // The clock runs over the interface only. Audio keeps flowing so the
+    // meters, analyser and orb have something to react to, but rendering
+    // 16 ms of audio per frame costs about 2.5 ms on this machine and
+    // counting it as interface time was overstating the figure by two
+    // thirds.
+    auto uiMilliseconds = 0.0;
+
+    for (int frame = 0; frame < frames; ++frame)
+    {
+        for (int block = 0; block < 3; ++block)
+        {
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto t = (double) (position++) / sampleRate;
+                const auto value = 0.3f * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                            * 196.0 * t);
+                buffer.setSample (0, i, value);
+                buffer.setSample (1, i, value);
+            }
+
+            processor.processBlock (buffer, midi);
+        }
+
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+
+        editor->refreshDisplays();
+
+        if (repaintWindow)
+        {
+            // A full software rasterisation of the whole window, which is
+            // the worst case: a host repaints only what changed, and on
+            // Windows and macOS hands the result to a compositor.
+            const auto image = editor->createComponentSnapshot ({ 0, 0, 1000, 640 }, false);
+            juce::ignoreUnused (image);
+        }
+
+        uiMilliseconds += juce::Time::getMillisecondCounterHiRes() - start;
+    }
+
+    const auto perFrame = uiMilliseconds / (double) frames;
+
+    // A 60 Hz frame has 16.7 ms to spend.
+    std::printf ("%-46s %s  %s\n", label,
+                 perFrame < 16.7 ? "PASS" : "FAIL",
+                 (juce::String (perFrame, 2) + " ms of a 16.7 ms budget  ("
+                  + juce::String (100.0 * perFrame / 16.7, 1) + " % of a frame)").toRawUTF8());
+    ++checksRun;
+
+    if (perFrame >= 16.7)
+        ++checksFailed;
+
+    editor.reset();
+    processor.releaseResources();
+}
+
 /**
     Renders the editor to a PNG with audio actually running through it.
 
@@ -849,7 +1237,7 @@ int writeScreenshots (const juce::String& directory)
     if (editor == nullptr)
         return 1;
 
-    editor->setSize (760, 580);
+    editor->setSize (1000, 640);
 
     juce::AudioBuffer<float> buffer (2, blockSize);
     juce::MidiBuffer midi;
@@ -887,48 +1275,78 @@ int writeScreenshots (const juce::String& directory)
         return 0.35f * (float) value;
     };
 
-    for (int frame = 0; frame < 90; ++frame)
+    const auto runFrames = [&] (int frames)
     {
-        for (int block = 0; block < 8; ++block)
+        for (int frame = 0; frame < frames; ++frame)
         {
-            for (int i = 0; i < blockSize; ++i)
+            for (int block = 0; block < 8; ++block)
             {
-                const auto value = generate (position++);
-                buffer.setSample (0, i, value);
-                buffer.setSample (1, i, value);
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    const auto value = generate (position++);
+                    buffer.setSample (0, i, value);
+                    buffer.setSample (1, i, value);
+                }
+
+                processor.processBlock (buffer, midi);
             }
 
-            processor.processBlock (buffer, midi);
+            // Driven directly rather than through the view's timer: there is
+            // no message loop running here, so the timer would never fire
+            // and the snapshot would show a window never updated.
+            editor->refreshDisplays();
         }
+    };
 
-        // Driven directly rather than through the editor's timer: there is
-        // no message loop running here, so the timer would never fire and
-        // the snapshot would show a window that had never been updated.
-        editor->refreshDisplays();
-    }
+    const auto capture = [&] (const juce::String& name) -> bool
+    {
+        const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), false);
+        const auto file = outputDirectory.getChildFile (name + ".png");
 
-    const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), false);
-    const auto file = outputDirectory.getChildFile ("kvl-dynamic-eq.png");
+        std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
 
-    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+        if (stream == nullptr)
+            return false;
 
-    if (stream == nullptr)
-        return 1;
+        stream->setPosition (0);
+        stream->truncate();
 
-    stream->setPosition (0);
-    stream->truncate();
+        juce::PNGImageFormat png;
 
-    juce::PNGImageFormat png;
+        if (! png.writeImageToStream (image, *stream))
+            return false;
 
-    if (! png.writeImageToStream (image, *stream))
-        return 1;
+        std::printf ("wrote %s\n", file.getFullPathName().toRawUTF8());
+        return true;
+    };
 
-    std::printf ("wrote %s\n", file.getFullPathName().toRawUTF8());
+    auto ok = true;
+
+    runFrames (90);
+    ok = capture ("liquid-light") && ok;
+
+    editor->setDetailsOpen (true);
+    runFrames (60);
+    ok = capture ("liquid-light-details") && ok;
+
+    editor->setDarkMode (true);
+    runFrames (40);
+    ok = capture ("liquid-dark-details") && ok;
+
+    editor->setDetailsOpen (false);
+    editor->setDarkMode (false);
+    runFrames (30);
+
+    editor->setClassicMode (true);
+    runFrames (40);
+    ok = capture ("classic") && ok;
+
+    editor->setClassicMode (false);
 
     editor.reset();
     processor.releaseResources();
 
-    return 0;
+    return ok ? 0 : 1;
 }
 }
 
@@ -953,6 +1371,11 @@ int main (int argc, char* argv[])
     testExtremeSettings();
     testDynamicEq();
     testSpectrumTap();
+    testInterface();
+    testInterfaceDoesNotTouchAudio();
+    measureFrameCost ("Frame: state update only", false, false);
+    measureFrameCost ("Frame: full window repaint", false, true);
+    measureFrameCost ("Frame: full repaint, Reduce Motion", true, true);
 
     const auto chainOnly = measureCpu ("CPU: chain only, 48 kHz / 512", false);
     const auto withPitch = measureCpu ("CPU: chain and pitch correction", true);
