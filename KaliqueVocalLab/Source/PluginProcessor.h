@@ -1,0 +1,161 @@
+#pragma once
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
+#include "ParameterIDs.h"
+#include "PitchCorrector.h"
+#include "Presets.h"
+#include "VocalChain.h"
+
+namespace KVL
+{
+/**
+    Kalique Vocal Lab: a 16-stage vocal chain with real pitch correction.
+
+    The processor owns the parameter tree, the chain and the pitch corrector,
+    and does nothing else. Stage order is fixed; see VocalChain for the list.
+
+    Real-time contract, enforced by review rather than by the compiler:
+    processBlock allocates nothing, takes no lock, touches no file and calls
+    nothing that can block. Every buffer it uses is sized in prepareToPlay.
+*/
+class KaliqueVocalLabProcessor final : public juce::AudioProcessor
+{
+public:
+    KaliqueVocalLabProcessor();
+    ~KaliqueVocalLabProcessor() override;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override                          { return true; }
+
+    const juce::String getName() const override              { return JucePlugin_Name; }
+    bool acceptsMidi() const override                        { return false; }
+    bool producesMidi() const override                       { return false; }
+    bool isMidiEffect() const override                       { return false; }
+    double getTailLengthSeconds() const override             { return 4.0; }
+
+    int getNumPrograms() override;
+    int getCurrentProgram() override                         { return currentProgram; }
+    void setCurrentProgram (int index) override;
+    const juce::String getProgramName (int index) override;
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    // --- Used by the editor -------------------------------------------------
+
+    juce::AudioProcessorValueTreeState& getParameters() noexcept { return parameters; }
+    PitchCorrector& getPitchCorrector() noexcept                 { return pitchCorrector; }
+
+    /** Sets all 32 preset parameters in one undoable transaction. */
+    void loadPresetById (const juce::String& id);
+
+    /** Current values of the 32 preset parameters, for Save User Preset. */
+    std::vector<std::pair<juce::String, float>> captureCurrentValues() const;
+
+    juce::String getCurrentPresetId() const;
+    void setCurrentPresetId (const juce::String& id);
+
+    float getInputLevelDb() const noexcept  { return inputLevelDb.load (std::memory_order_relaxed); }
+    float getOutputLevelDb() const noexcept { return outputLevelDb.load (std::memory_order_relaxed); }
+    float getGainReductionDb() const noexcept { return chain.getGainReductionDb(); }
+    float getEqMagnitudeDb (float hz) const;
+
+    juce::UndoManager& getUndoManager() noexcept { return undoManager; }
+
+private:
+    static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
+
+    void pullParameters();
+    static float levelDbOf (const juce::AudioBuffer<float>& buffer);
+
+    juce::UndoManager undoManager;
+    juce::AudioProcessorValueTreeState parameters;
+
+    VocalChain chain;
+    PitchCorrector pitchCorrector;
+
+    /**
+        Cached raw parameter pointers.
+
+        processBlock must not look a parameter up by string, so every pointer
+        is resolved once in the constructor. They are named rather than held
+        in an array indexed by position: an array would silently read the
+        wrong parameter if the descriptor table were ever reordered, and
+        reordering it is exactly the kind of edit a future version makes.
+    */
+    struct RawParameters
+    {
+        std::atomic<float>* inputGain = nullptr;
+        std::atomic<float>* highPass = nullptr;
+        std::atomic<float>* lowGain = nullptr;
+        std::atomic<float>* lowMidGain = nullptr;
+        std::atomic<float>* presenceGain = nullptr;
+        std::atomic<float>* airGain = nullptr;
+        std::atomic<float>* deesser = nullptr;
+        std::atomic<float>* compThresh = nullptr;
+        std::atomic<float>* compRatio = nullptr;
+        std::atomic<float>* compAttack = nullptr;
+        std::atomic<float>* compRelease = nullptr;
+        std::atomic<float>* saturation = nullptr;
+        std::atomic<float>* autotuneAmt = nullptr;
+        std::atomic<float>* autotuneSpeed = nullptr;
+        std::atomic<float>* reverbMix = nullptr;
+        std::atomic<float>* reverbDecay = nullptr;
+        std::atomic<float>* delayMix = nullptr;
+        std::atomic<float>* delayFeedback = nullptr;
+        std::atomic<float>* width = nullptr;
+        std::atomic<float>* outputGain = nullptr;
+
+        std::atomic<float>* chorusMix = nullptr;
+        std::atomic<float>* chorusRateHz = nullptr;
+        std::atomic<float>* chorusDepth = nullptr;
+        std::atomic<float>* doublingMix = nullptr;
+        std::atomic<float>* doublingDetune = nullptr;
+        std::atomic<float>* doublingDelayMs = nullptr;
+        std::atomic<float>* reverbType = nullptr;
+        std::atomic<float>* reverbPreDelayMs = nullptr;
+        std::atomic<float>* gateThreshold = nullptr;
+        std::atomic<float>* exciterAmount = nullptr;
+        std::atomic<float>* parallelCompMix = nullptr;
+        std::atomic<float>* limiterCeiling = nullptr;
+
+        std::atomic<float>* pitchKey = nullptr;
+        std::atomic<float>* pitchScale = nullptr;
+        std::atomic<float>* formantShift = nullptr;
+        std::atomic<float>* autoGain = nullptr;
+        std::atomic<float>* bypass = nullptr;
+    };
+
+    RawParameters raw;
+
+    /**
+        The bypass path.
+
+        Bypass crossfades to a delayed copy of the input rather than skipping
+        the chain, for two reasons: the delay keeps the bypassed signal
+        sample-aligned with the processed one, so A/B is honest, and the chain
+        keeps running, so there is no reverb tail cut off or compressor
+        envelope reset to click on the way back in.
+    */
+    juce::AudioBuffer<float> bypassBuffer;
+    juce::AudioBuffer<float> dryBuffer;
+    int bypassWrite = 0;
+    juce::SmoothedValue<float> bypassMix { 0.0f };
+
+    std::atomic<float> inputLevelDb { -100.0f };
+    std::atomic<float> outputLevelDb { -100.0f };
+
+    juce::String currentPresetId;
+    int currentProgram = 0;
+    double hostBpm = 120.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KaliqueVocalLabProcessor)
+};
+} // namespace KVL
