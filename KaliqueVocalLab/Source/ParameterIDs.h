@@ -50,6 +50,18 @@ namespace KVL::ParamID
     inline constexpr auto parallelCompMix  = "parallelCompMix";
     inline constexpr auto limiterCeiling   = "limiterCeilingDb";
 
+    // --- v0.5.0: dynamic EQ --------------------------------------------------
+    //
+    // Deliberately NOT preset parameters. presets.json is the user's own
+    // file and all 36 presets were authored against its 32 keys; adding keys
+    // would mean inventing a dynamic setting for every one of them. These
+    // default to 0, at which the bands behave exactly as they did in 0.4.0,
+    // so every existing preset still sounds identical.
+    inline constexpr auto dynLow        = "dynLow";
+    inline constexpr auto dynLowMid     = "dynLowMid";
+    inline constexpr auto dynPresence   = "dynPresence";
+    inline constexpr auto dynAir        = "dynAir";
+
     // --- Plug-in state, not carried by presets -------------------------------
     inline constexpr auto pitchKey     = "pitchKey";
     inline constexpr auto pitchScale   = "pitchScale";

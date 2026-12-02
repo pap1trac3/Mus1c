@@ -146,13 +146,42 @@ juce::AudioProcessorValueTreeState::ParameterLayout KaliqueVocalLabProcessor::cr
                 .withLabel (suffix.trim())
                 .withStringFromValueFunction ([decimals, suffix] (float value, int)
                 {
-                    return juce::String (value, decimals) + suffix;
+                    // roundToInt rather than String (value, 0): JUCE reads
+                    // a decimal count of zero as "shortest representation",
+                    // so a knob dragged to 70.3124 Hz prints every one of
+                    // those digits instead of "70 Hz".
+                    return (decimals > 0 ? juce::String (value, decimals)
+                                         : juce::String (juce::roundToInt (value)))
+                           + suffix;
                 })
                 .withValueFromStringFunction ([] (const juce::String& text)
                 {
                     return text.retainCharacters ("0123456789.-").getFloatValue();
                 })));
     }
+
+    // --- Dynamic EQ ---------------------------------------------------------
+    //
+    // Not preset parameters: see the note in ParameterIDs.h. They default to
+    // 0, where each band is the fixed filter it has always been, so loading
+    // any of the 36 factory presets gives exactly the 0.4.0 sound.
+    const std::pair<const char*, const char*> dynamics[] = {
+        { ParamID::dynLow,      "Low Dynamic" },
+        { ParamID::dynLowMid,   "Low Mid Dynamic" },
+        { ParamID::dynPresence, "Presence Dynamic" },
+        { ParamID::dynAir,      "Air Dynamic" }
+    };
+
+    for (const auto& entry : dynamics)
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { entry.first, 1 }, entry.second,
+            juce::NormalisableRange<float> { 0.0f, 100.0f }, 0.0f,
+            juce::AudioParameterFloatAttributes()
+                .withLabel ("%")
+                .withStringFromValueFunction ([] (float value, int)
+                {
+                    return juce::String (value, 0) + " %";
+                })));
 
     layout.add (std::make_unique<juce::AudioParameterChoice> (
         juce::ParameterID { ParamID::pitchKey, 1 }, "Key",
@@ -222,6 +251,11 @@ KaliqueVocalLabProcessor::KaliqueVocalLabProcessor()
     raw.exciterAmount    = parameters.getRawParameterValue (ParamID::exciterAmount);
     raw.parallelCompMix  = parameters.getRawParameterValue (ParamID::parallelCompMix);
     raw.limiterCeiling   = parameters.getRawParameterValue (ParamID::limiterCeiling);
+    raw.dynLow           = parameters.getRawParameterValue (ParamID::dynLow);
+    raw.dynLowMid        = parameters.getRawParameterValue (ParamID::dynLowMid);
+    raw.dynPresence      = parameters.getRawParameterValue (ParamID::dynPresence);
+    raw.dynAir           = parameters.getRawParameterValue (ParamID::dynAir);
+
     raw.pitchKey         = parameters.getRawParameterValue (ParamID::pitchKey);
     raw.pitchScale       = parameters.getRawParameterValue (ParamID::pitchScale);
     raw.formantShift     = parameters.getRawParameterValue (ParamID::formantShift);
@@ -231,7 +265,10 @@ KaliqueVocalLabProcessor::KaliqueVocalLabProcessor()
     // A null here means a descriptor and a ParamID have gone out of step,
     // which would silently read the wrong control at runtime.
     jassert (raw.inputGain != nullptr && raw.limiterCeiling != nullptr
+             && raw.dynLow != nullptr && raw.dynAir != nullptr
              && raw.pitchKey != nullptr && raw.bypass != nullptr);
+
+    chain.setSpectrumTap (&spectrumTap);
 }
 
 KaliqueVocalLabProcessor::~KaliqueVocalLabProcessor() = default;
@@ -302,6 +339,10 @@ void KaliqueVocalLabProcessor::pullParameters()
     p.lowMidGainDb        = *raw.lowMidGain;
     p.presenceGainDb      = *raw.presenceGain;
     p.airGainDb           = *raw.airGain;
+    p.dynLow              = *raw.dynLow;
+    p.dynLowMid           = *raw.dynLowMid;
+    p.dynPresence         = *raw.dynPresence;
+    p.dynAir              = *raw.dynAir;
     p.compThresholdDb     = *raw.compThresh;
     p.compRatio           = *raw.compRatio;
     p.compAttackMs        = *raw.compAttack;
@@ -335,7 +376,7 @@ void KaliqueVocalLabProcessor::pullParameters()
     pitchCorrector.setFormantShiftSemitones (*raw.formantShift);
 }
 
-float KaliqueVocalLabProcessor::getEqMagnitudeDb (float hz) const
+VocalChain::EqSettings KaliqueVocalLabProcessor::staticEqSettings() const
 {
     // Read straight from the parameters, not from the running chain: the
     // editor can be open while the host is stopped, and the chain only sees
@@ -347,9 +388,36 @@ float KaliqueVocalLabProcessor::getEqMagnitudeDb (float hz) const
     eq.presenceGainDb = *raw.presenceGain;
     eq.airGainDb      = *raw.airGain;
 
+    return eq;
+}
+
+float KaliqueVocalLabProcessor::getEqMagnitudeDb (float hz) const
+{
+    const auto rate = getSampleRate() > 1000.0 ? getSampleRate() : 48000.0;
+
+    return VocalChain::eqMagnitudeDb (hz, rate, staticEqSettings());
+}
+
+float KaliqueVocalLabProcessor::getLiveEqMagnitudeDb (float hz) const
+{
+    // The band gains come from the chain, which is where the detectors
+    // live; the high pass comes from the parameter, because it is not
+    // dynamic and the chain may not have seen a block yet.
+    auto eq = staticEqSettings();
+    eq.lowGainDb      = chain.getAppliedGainDb (VocalChain::Low);
+    eq.lowMidGainDb   = chain.getAppliedGainDb (VocalChain::LowMid);
+    eq.presenceGainDb = chain.getAppliedGainDb (VocalChain::Presence);
+    eq.airGainDb      = chain.getAppliedGainDb (VocalChain::Air);
+
     const auto rate = getSampleRate() > 1000.0 ? getSampleRate() : 48000.0;
 
     return VocalChain::eqMagnitudeDb (hz, rate, eq);
+}
+
+bool KaliqueVocalLabProcessor::isEqDynamic() const
+{
+    return *raw.dynLow > 0.5f || *raw.dynLowMid > 0.5f
+        || *raw.dynPresence > 0.5f || *raw.dynAir > 0.5f;
 }
 
 float KaliqueVocalLabProcessor::levelDbOf (const juce::AudioBuffer<float>& buffer)

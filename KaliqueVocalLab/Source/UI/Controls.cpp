@@ -123,10 +123,26 @@ void PitchReadout::paint (juce::Graphics& g)
     if (! isVoiced)
         return;
 
-    // The offset bar: left of centre is flat, right is sharp. A bar rather
-    // than a number because the eye reads "drifting sharp" instantly and
-    // reads "+31 cents" only after thinking about it.
+    // The number sits beside the bar, not on top of it. roundToInt, not a
+    // decimal count of zero, which JUCE reads as "shortest representation"
+    // and which printed "+52.5177 cents" across the bar it was covering.
+    auto readout = bounds.removeFromRight (juce::jmin (62, bounds.getWidth() / 2));
+    bounds.removeFromRight (4);
+
+    g.setColour (Palette::textDim);
+    g.setFont (10.0f);
+    g.drawText (juce::String (centsOffset >= 0.0f ? "+" : "")
+                    + juce::String (juce::roundToInt (centsOffset)) + " cents",
+                readout, juce::Justification::centredRight, false);
+
+    // Left of centre is flat, right is sharp. A bar rather than a number
+    // because the eye reads "drifting sharp" instantly and reads
+    // "+31 cents" only after thinking about it.
     const auto bar = bounds.toFloat().reduced (0.0f, 4.0f);
+
+    if (bar.getWidth() < 8.0f)
+        return;
+
     const auto centre = bar.getCentreX();
     const auto proportion = juce::jlimit (-1.0f, 1.0f, centsOffset / 50.0f);
 
@@ -141,10 +157,5 @@ void PitchReadout::paint (juce::Graphics& g)
 
     g.setColour (Palette::text.withAlpha (0.6f));
     g.fillRect (centre - 0.5f, bar.getY() - 2.0f, 1.0f, bar.getHeight() + 4.0f);
-
-    g.setColour (Palette::textDim);
-    g.setFont (10.0f);
-    g.drawText (juce::String (centsOffset >= 0.0f ? "+" : "") + juce::String (centsOffset, 0) + " cents",
-                bounds, juce::Justification::centredRight, false);
 }
 } // namespace KVL

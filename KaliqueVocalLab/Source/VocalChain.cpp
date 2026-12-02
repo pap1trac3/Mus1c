@@ -16,6 +16,21 @@ namespace
     constexpr float duckDepth = 0.708f;            // about 3 dB
     constexpr float autoGainTargetDb = -12.0f;
 
+    // --- Dynamic EQ ---------------------------------------------------------
+    //
+    // The detector compares a fast envelope of the band against a slow one
+    // of the same band, so "loud" means loud for this voice on this take
+    // rather than loud against some absolute number. That is what lets one
+    // Dynamic control work on the 200 Hz band and the 11 kHz band at once:
+    // a vocal has perhaps 25 dB less energy up there, and any shared
+    // absolute threshold would have left the Air band dead.
+    constexpr float dynFastAttackMs = 8.0f;
+    constexpr float dynFastReleaseMs = 140.0f;
+    constexpr float dynSlowMs = 1500.0f;
+
+    /** Decibels above the running average at which the band acts in full. */
+    constexpr float dynFullScaleDb = 12.0f;
+
     inline float dbToGain (float db) { return juce::Decibels::decibelsToGain (db); }
 
     /** One-pole coefficient for a time constant in milliseconds. */
@@ -23,6 +38,46 @@ namespace
     {
         const auto seconds = juce::jmax (1.0e-4f, ms * 0.001f);
         return (float) std::exp (-1.0 / (seconds * sampleRate));
+    }
+}
+
+namespace
+{
+    /**
+        What each detector listens to.
+
+        It has to match the shape of the band it drives, or the band reacts
+        to energy it is not touching: the shelves are wide, so their
+        detectors are a low pass and a high pass at the same corner, and the
+        two peaks are narrow, so theirs are band passes at the same Q.
+    */
+    juce::dsp::IIR::Coefficients<float>::Ptr detectorCoefficientsFor (int band, double sampleRate)
+    {
+        using Coefficients = juce::dsp::IIR::Coefficients<float>;
+
+        const auto hz = juce::jlimit (20.0, sampleRate * 0.45,
+                                      (double) VocalChain::bandFrequency (band));
+
+        switch (band)
+        {
+            case VocalChain::Low:      return Coefficients::makeLowPass (sampleRate, hz, 0.7071f);
+            case VocalChain::LowMid:   return Coefficients::makeBandPass (sampleRate, hz, 1.0f);
+            case VocalChain::Presence: return Coefficients::makeBandPass (sampleRate, hz, 1.0f);
+            case VocalChain::Air:      return Coefficients::makeHighPass (sampleRate, hz, 0.7071f);
+            default:                   return Coefficients::makeBandPass (sampleRate, hz, 1.0f);
+        }
+    }
+}
+
+float VocalChain::bandFrequency (int band) noexcept
+{
+    switch (band)
+    {
+        case Low:      return 200.0f;
+        case LowMid:   return 350.0f;
+        case Presence: return 4000.0f;
+        case Air:      return 11000.0f;
+        default:       return 1000.0f;
     }
 }
 
@@ -39,6 +94,13 @@ VocalChain::VocalChain()
     // waiting until prepare to fill them in leaves the EQ display pinned at
     // its floor and the chain ready to silence the first block.
     updateFixedCoefficients();
+
+    for (int band = 0; band < numBands; ++band)
+        detector[(size_t) band].coefficients = detectorCoefficientsFor (band, sampleRate);
+
+    for (int band = 0; band < numBands; ++band)
+        appliedGain[(size_t) band] = 0.0f;
+
     updateFilters (true);
 }
 
@@ -68,6 +130,15 @@ void VocalChain::prepare (const juce::dsp::ProcessSpec& spec)
     delayHighCut.prepare (spec);
 
     updateFixedCoefficients();
+
+    // The detectors run on the mono sum, so one channel each.
+    juce::dsp::ProcessSpec monoSpec { spec.sampleRate, spec.maximumBlockSize, 1 };
+
+    for (int band = 0; band < numBands; ++band)
+    {
+        detector[(size_t) band].prepare (monoSpec);
+        detector[(size_t) band].coefficients = detectorCoefficientsFor (band, sampleRate);
+    }
 
     compressor.prepare (spec);
     parallelCompressor.prepare (spec);
@@ -144,6 +215,14 @@ void VocalChain::reset()
     deEsserEnvelope = 0.0f;
     autoGainSmoothed = 1.0f;
     gainReductionDb.store (0.0f);
+
+    for (int band = 0; band < numBands; ++band)
+    {
+        detector[(size_t) band].reset();
+        detectorFast[(size_t) band] = 0.0f;
+        detectorSlow[(size_t) band] = 0.0f;
+        bandExcess[(size_t) band].store (0.0f, std::memory_order_relaxed);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -166,34 +245,155 @@ void VocalChain::updateFixedCoefficients()
 
 void VocalChain::updateFilters (bool force)
 {
+    updateHighPass (force);
+    updateEqBands (force);
+}
+
+void VocalChain::updateHighPass (bool force)
+{
     if (force || std::abs (params.highPassHz - cachedHighPass) > 0.01f)
     {
         cachedHighPass = params.highPassHz;
         *highPass.state = *Coefficients::makeHighPass (sampleRate, cachedHighPass, 0.7071f);
     }
+}
 
-    if (force || std::abs (params.lowGainDb - cachedLow) > 0.01f)
+void VocalChain::updateEqBands (bool force)
+{
+    // The EQ bands are built from appliedGain, not from the knobs: with a
+    // Dynamic control up, the knob is the ceiling and appliedGain is what
+    // the band is doing this block. The 0.05 dB deadband keeps a static
+    // band from rebuilding its coefficients on detector noise.
+    const auto rebuild = [this, force] (int band, float& cached) -> bool
     {
-        cachedLow = params.lowGainDb;
-        *lowShelf.state = *Coefficients::makeLowShelf (sampleRate, 200.0f, 0.7f, dbToGain (cachedLow));
+        const auto wanted = appliedGain[(size_t) band];
+
+        if (! force && std::abs (wanted - cached) <= 0.05f)
+            return false;
+
+        cached = wanted;
+        return true;
+    };
+
+    if (rebuild (Low, cachedBandGain[Low]))
+        *lowShelf.state = *Coefficients::makeLowShelf (
+            sampleRate, bandFrequency (Low), 0.7f, dbToGain (cachedBandGain[Low]));
+
+    if (rebuild (LowMid, cachedBandGain[LowMid]))
+        *lowMidPeak.state = *Coefficients::makePeakFilter (
+            sampleRate, bandFrequency (LowMid), 1.0f, dbToGain (cachedBandGain[LowMid]));
+
+    if (rebuild (Presence, cachedBandGain[Presence]))
+        *presencePeak.state = *Coefficients::makePeakFilter (
+            sampleRate, bandFrequency (Presence), 1.0f, dbToGain (cachedBandGain[Presence]));
+
+    if (rebuild (Air, cachedBandGain[Air]))
+        *airShelf.state = *Coefficients::makeHighShelf (
+            sampleRate, bandFrequency (Air), 0.7f, dbToGain (cachedBandGain[Air]));
+}
+
+// ---------------------------------------------------------------------------
+void VocalChain::updateDynamicGains (const juce::AudioBuffer<float>& buffer)
+{
+    const float knobs[numBands] = { params.lowGainDb, params.lowMidGainDb,
+                                    params.presenceGainDb, params.airGainDb };
+    const float amounts[numBands] = { params.dynLow, params.dynLowMid,
+                                      params.dynPresence, params.dynAir };
+
+    auto anyDynamic = false;
+
+    for (const auto amount : amounts)
+        anyDynamic = anyDynamic || amount > 0.5f;
+
+    if (! anyDynamic)
+    {
+        // Nothing to detect, so nothing is spent detecting it. This is the
+        // default state and the state every factory preset is in, so the
+        // feature costs those users no CPU at all.
+        for (int band = 0; band < numBands; ++band)
+        {
+            appliedGain[(size_t) band] = knobs[band];
+            appliedGainDb[(size_t) band].store (knobs[band], std::memory_order_relaxed);
+            bandExcess[(size_t) band].store (0.0f, std::memory_order_relaxed);
+        }
+
+        return;
     }
 
-    if (force || std::abs (params.lowMidGainDb - cachedLowMid) > 0.01f)
+    const auto numSamples = buffer.getNumSamples();
+    const auto channels = juce::jmax (1, buffer.getNumChannels());
+    const auto scale = 1.0f / (float) channels;
+
+    const auto fastAttack = coefficientFor (dynFastAttackMs, sampleRate);
+    const auto fastRelease = coefficientFor (dynFastReleaseMs, sampleRate);
+    const auto slowCoefficient = coefficientFor (dynSlowMs, sampleRate);
+
+    for (int i = 0; i < numSamples; ++i)
     {
-        cachedLowMid = params.lowMidGainDb;
-        *lowMidPeak.state = *Coefficients::makePeakFilter (sampleRate, 350.0f, 1.0f, dbToGain (cachedLowMid));
+        auto mono = 0.0f;
+
+        for (int channel = 0; channel < channels; ++channel)
+            mono += buffer.getSample (channel, i);
+
+        mono *= scale;
+
+        for (int band = 0; band < numBands; ++band)
+        {
+            if (amounts[band] <= 0.5f)
+                continue;
+
+            const auto magnitude = std::abs (detector[(size_t) band].processSample (mono));
+
+            auto& fast = detectorFast[(size_t) band];
+            auto& slow = detectorSlow[(size_t) band];
+
+            const auto coefficient = magnitude > fast ? fastAttack : fastRelease;
+            fast = magnitude + coefficient * (fast - magnitude);
+
+            // The slow envelope follows the fast one, not the rectified
+            // signal. Following the signal would make the two measure
+            // different statistics - the fast one settles near a steady
+            // tone's peak and a slow average settles at its mean, which for
+            // a sine is 3.9 dB lower - so a band would sit a third of the
+            // way into its range on a signal that never changes. Tracking
+            // the fast envelope makes the ratio exactly 1 when nothing is
+            // happening, which is what "above its own recent average" has
+            // to mean.
+            slow = fast + slowCoefficient * (slow - fast);
+        }
     }
 
-    if (force || std::abs (params.presenceGainDb - cachedPresence) > 0.01f)
+    for (int band = 0; band < numBands; ++band)
     {
-        cachedPresence = params.presenceGainDb;
-        *presencePeak.state = *Coefficients::makePeakFilter (sampleRate, 4000.0f, 1.0f, dbToGain (cachedPresence));
-    }
+        const auto knob = knobs[band];
+        const auto amount = juce::jlimit (0.0f, 1.0f, amounts[band] * 0.01f);
 
-    if (force || std::abs (params.airGainDb - cachedAir) > 0.01f)
-    {
-        cachedAir = params.airGainDb;
-        *airShelf.state = *Coefficients::makeHighShelf (sampleRate, 11000.0f, 0.7f, dbToGain (cachedAir));
+        if (amount <= 0.005f)
+        {
+            appliedGain[(size_t) band] = knob;
+            appliedGainDb[(size_t) band].store (knob, std::memory_order_relaxed);
+            bandExcess[(size_t) band].store (0.0f, std::memory_order_relaxed);
+            continue;
+        }
+
+        const auto fast = juce::jmax (1.0e-6f, detectorFast[(size_t) band]);
+        const auto slow = juce::jmax (1.0e-6f, detectorSlow[(size_t) band]);
+
+        const auto excessDb = juce::jlimit (0.0f, dynFullScaleDb,
+                                            juce::Decibels::gainToDecibels (fast / slow));
+        const auto excess = excessDb / dynFullScaleDb;
+
+        // One rule covers both directions, because both mean the same
+        // thing: let the band act on the loud moments and leave the rest
+        // alone. A cut deepens as the band gets loud; a boost withdraws as
+        // the band gets loud, so an air lift stops feeding sibilance and a
+        // 350 Hz cut stops hollowing out the quiet lines.
+        const auto shape = knob < 0.0f ? excess : 1.0f - excess;
+        const auto applied = knob * ((1.0f - amount) + amount * shape);
+
+        appliedGain[(size_t) band] = applied;
+        appliedGainDb[(size_t) band].store (applied, std::memory_order_relaxed);
+        bandExcess[(size_t) band].store (excess, std::memory_order_relaxed);
     }
 }
 
@@ -742,22 +942,35 @@ void VocalChain::processOutput (juce::AudioBuffer<float>& buffer)
 // ---------------------------------------------------------------------------
 void VocalChain::processPreTune (juce::AudioBuffer<float>& buffer)
 {
-    updateFilters();
-
-    processGate (buffer);                                           // 1
-    processAutoGain (buffer);                                       // 2a
-
-    inputGain.setGainDecibels (params.inputGainDb);                 // 2b
     juce::dsp::AudioBlock<float> block (buffer);
+
+    // The high pass is rebuilt before it runs; the EQ bands are rebuilt
+    // further down, after their detectors have seen the signal that is
+    // about to reach them.
+    processGate (buffer);                                                       // 1
+    processAutoGain (buffer);                                                   // 2a
+
+    inputGain.setGainDecibels (params.inputGainDb);                             // 2b
     inputGain.process (juce::dsp::ProcessContextReplacing<float> (block));
 
-    highPass.process (juce::dsp::ProcessContextReplacing<float> (block));      // 3
+    updateHighPass();
+    highPass.process (juce::dsp::ProcessContextReplacing<float> (block));       // 3
     processDeEsser (buffer);                                                    // 4
 
-    lowShelf.process (juce::dsp::ProcessContextReplacing<float> (block));       // 5
+    updateDynamicGains (buffer);                                                // 5a
+    updateEqBands();                                                            // 5b
+
+    lowShelf.process (juce::dsp::ProcessContextReplacing<float> (block));       // 5c
     lowMidPeak.process (juce::dsp::ProcessContextReplacing<float> (block));
     presencePeak.process (juce::dsp::ProcessContextReplacing<float> (block));
     airShelf.process (juce::dsp::ProcessContextReplacing<float> (block));
+
+    // Tapped here, not at the output: the analyser sits behind the EQ curve,
+    // so it should show what the curve has just done, without the
+    // compressor, saturation and reverb that come after it redrawing the
+    // picture.
+    if (spectrumTap != nullptr)
+        spectrumTap->push (buffer);
 
     processCompressors (buffer);                                                // 6, 7
     processSaturation (buffer);                                                 // 8

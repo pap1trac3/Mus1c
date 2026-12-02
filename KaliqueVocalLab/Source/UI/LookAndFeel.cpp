@@ -170,7 +170,10 @@ void KaliqueLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, 
 
 juce::Font KaliqueLookAndFeel::getLabelFont (juce::Label& label)
 {
-    return interfaceFont (juce::jlimit (11.0f, 18.0f, (float) label.getHeight() * 0.7f));
+    // The label's own font wins. Deriving one from the label's height here
+    // threw away every setFont the editor had made, which silently inflated
+    // the small captions until they truncated to "Low..." and "DYN...".
+    return label.getFont();
 }
 
 juce::Font KaliqueLookAndFeel::getComboBoxFont (juce::ComboBox&)

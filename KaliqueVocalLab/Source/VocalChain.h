@@ -2,6 +2,11 @@
 
 #include <juce_dsp/juce_dsp.h>
 
+#include "SpectrumTap.h"
+
+#include <array>
+#include <atomic>
+
 namespace KVL
 {
 /**
@@ -31,6 +36,9 @@ public:
         float highPassHz = 80.0f;
         float deesserAmount = 30.0f;
         float lowGainDb = 0.0f, lowMidGainDb = 0.0f, presenceGainDb = 0.0f, airGainDb = 0.0f;
+
+        /** 0 = the band is a fixed filter, 100 = it only acts on loud moments. */
+        float dynLow = 0.0f, dynLowMid = 0.0f, dynPresence = 0.0f, dynAir = 0.0f;
         float compThresholdDb = -18.0f, compRatio = 3.0f, compAttackMs = 5.0f, compReleaseMs = 120.0f;
         float parallelCompMix = 0.0f;
         float saturation = 10.0f;
@@ -47,8 +55,14 @@ public:
 
     VocalChain();
 
+    /** Which of the four EQ bands an index refers to. */
+    enum Band { Low = 0, LowMid, Presence, Air, numBands };
+
     void prepare (const juce::dsp::ProcessSpec& spec);
     void reset();
+
+    /** The display's window onto the signal, tapped just after the EQ. */
+    void setSpectrumTap (SpectrumTap* tap) noexcept { spectrumTap = tap; }
 
     void setParams (const Params& p) { params = p; }
 
@@ -57,6 +71,31 @@ public:
 
     /** Compressor gain reduction in dB (negative), for the UI meter. */
     float getGainReductionDb() const noexcept { return gainReductionDb.load (std::memory_order_relaxed); }
+
+    /**
+        The gain each band is applying right now, in dB.
+
+        With every Dynamic control at zero these are the knob values. Above
+        zero they move with the signal, and this is what the live curve in
+        the editor draws.
+    */
+    float getAppliedGainDb (int band) const noexcept
+    {
+        return juce::isPositiveAndBelow (band, (int) numBands)
+                   ? appliedGainDb[(size_t) band].load (std::memory_order_relaxed)
+                   : 0.0f;
+    }
+
+    /** How far the band is above its own recent average, 0 to 1. */
+    float getBandExcess (int band) const noexcept
+    {
+        return juce::isPositiveAndBelow (band, (int) numBands)
+                   ? bandExcess[(size_t) band].load (std::memory_order_relaxed)
+                   : 0.0f;
+    }
+
+    /** The centre or corner frequency of a band. Shared with the editor. */
+    static float bandFrequency (int band) noexcept;
 
     /** The four EQ bands plus the high pass, as a settings bundle. */
     struct EqSettings
@@ -87,6 +126,19 @@ private:
     /** @param force  rebuild even if the value has not moved, after a
                       sample-rate change or at construction. */
     void updateFilters (bool force = false);
+    void updateHighPass (bool force = false);
+    void updateEqBands (bool force = false);
+
+    /**
+        Works out what gain each band should apply this block.
+
+        @param buffer  the signal entering the EQ, which is what the
+                       detectors have to listen to - not the input and not
+                       the output, or the band would be reacting to
+                       something other than what it is about to change.
+    */
+    void updateDynamicGains (const juce::AudioBuffer<float>& buffer);
+
     void updateReverb();
     void processGate (juce::AudioBuffer<float>&);
     void processAutoGain (juce::AudioBuffer<float>&);
@@ -117,6 +169,21 @@ private:
 
     float autoGainSmoothed = 1.0f;
     float deEsserEnvelope = 0.0f;
+
+    // --- Dynamic EQ ---------------------------------------------------------
+    //
+    // One detector per band, running on the mono sum rather than per
+    // channel: the bands are applied identically to both channels, so a
+    // per-channel detector would cost twice as much to produce an answer
+    // that is then averaged away.
+    std::array<juce::dsp::IIR::Filter<float>, (size_t) numBands> detector;
+    std::array<float, (size_t) numBands> detectorFast {};
+    std::array<float, (size_t) numBands> detectorSlow {};
+    std::array<float, (size_t) numBands> appliedGain {};
+    std::array<std::atomic<float>, (size_t) numBands> appliedGainDb {};
+    std::array<std::atomic<float>, (size_t) numBands> bandExcess {};
+
+    SpectrumTap* spectrumTap = nullptr;
 
     // --- Stage 6-9 ----------------------------------------------------------
     juce::dsp::Compressor<float> compressor;
@@ -151,8 +218,8 @@ private:
     std::atomic<float> gainReductionDb { 0.0f };
 
     // Cached so coefficients are rebuilt only when a value actually moves.
-    float cachedHighPass = -1.0f, cachedLow = 999.0f, cachedLowMid = 999.0f;
-    float cachedPresence = 999.0f, cachedAir = 999.0f;
+    float cachedHighPass = -1.0f;
+    std::array<float, (size_t) numBands> cachedBandGain { 999.0f, 999.0f, 999.0f, 999.0f };
     float cachedReverbDecay = -1.0f;
     int cachedReverbType = -1;
 

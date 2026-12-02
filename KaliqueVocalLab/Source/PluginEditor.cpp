@@ -101,7 +101,7 @@ namespace
 
 // ---------------------------------------------------------------------------
 KaliqueVocalLabEditor::KaliqueVocalLabEditor (KaliqueVocalLabProcessor& p)
-    : juce::AudioProcessorEditor (&p), processor (p)
+    : juce::AudioProcessorEditor (&p), processor (p), eqCurve (p)
 {
     setLookAndFeel (&lookAndFeel);
 
@@ -232,7 +232,42 @@ KaliqueVocalLabEditor::KaliqueVocalLabEditor (KaliqueVocalLabProcessor& p)
 
     addAndMakeVisible (eqPanel);
     eqPanel.addAndMakeVisible (eqCurve);
-    eqCurve.setSource ([this] (float hz) { return processor.getEqMagnitudeDb (hz); });
+
+    dynHeading.setFont (juce::Font { 9.0f }.boldened());
+    dynHeading.setColour (juce::Label::textColourId, Palette::textDim);
+    dynHeading.setJustificationType (juce::Justification::centredLeft);
+    eqPanel.addAndMakeVisible (dynHeading);
+
+    const char* const dynIds[] = { ParamID::dynLow, ParamID::dynLowMid,
+                                   ParamID::dynPresence, ParamID::dynAir };
+    const char* const dynNames[] = { "Low", "Low Mid", "Presence", "Air" };
+    const char* const dynTips[] = {
+        "How much the Low shelf follows the signal. At 0 it is a fixed shelf; turn it up and a cut only deepens on boomy notes.",
+        "How much the Low Mid band follows the signal. The usual one: a 350 Hz cut that only happens when the vocal goes boxy.",
+        "How much the Presence band follows the signal. Turn it up and a 4 kHz lift backs off on already-bright lines.",
+        "How much the Air shelf follows the signal. Turn it up and the top lift withdraws on sibilance instead of feeding it."
+    };
+
+    for (size_t i = 0; i < dynSliders.size(); ++i)
+    {
+        auto label = std::make_unique<juce::Label> (juce::String(), dynNames[i]);
+        label->setFont (9.0f);
+        label->setColour (juce::Label::textColourId, Palette::textDim);
+        label->setJustificationType (juce::Justification::centredLeft);
+        eqPanel.addAndMakeVisible (label.get());
+        dynLabels[i] = std::move (label);
+
+        auto slider = std::make_unique<juce::Slider> (juce::Slider::LinearHorizontal,
+                                                      juce::Slider::TextBoxRight);
+        slider->setTextBoxStyle (juce::Slider::TextBoxRight, false, 36, 14);
+        slider->setTooltip (dynTips[i]);
+        eqPanel.addAndMakeVisible (slider.get());
+
+        dynAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+            processor.getParameters(), dynIds[i], *slider);
+
+        dynSliders[i] = std::move (slider);
+    }
 
     presetDescription.setFont (11.0f);
     presetDescription.setColour (juce::Label::textColourId, Palette::textDim);
@@ -244,6 +279,9 @@ KaliqueVocalLabEditor::KaliqueVocalLabEditor (KaliqueVocalLabProcessor& p)
     footer.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (footer);
 
+    // The analyser only runs while there is a window to draw it in.
+    processor.getSpectrumTap().setActive (true);
+
     rebuildPresetMenu();
 
     slotA = processor.getParameters().copyState();
@@ -253,14 +291,22 @@ KaliqueVocalLabEditor::KaliqueVocalLabEditor (KaliqueVocalLabProcessor& p)
     setWantsKeyboardFocus (true);
 
     setResizable (true, true);
-    setResizeLimits (620, 420, 900, 600);
-    setSize (720, 480);
+
+    // Taller than the 720 x 480 the brief named, because the EQ is now
+    // something you work in rather than something you glance at: an
+    // analyser, two curves and four draggable handles do not fit in the
+    // 48-pixel strip the old layout gave them. The minimum is still close
+    // to the original, so the small window is there for anyone who wants
+    // it - the EQ simply gets short.
+    setResizeLimits (640, 460, 1000, 780);
+    setSize (720, 560);
 
     startTimerHz (30);
 }
 
 KaliqueVocalLabEditor::~KaliqueVocalLabEditor()
 {
+    processor.getSpectrumTap().setActive (false);
     removeKeyListener (this);
     setLookAndFeel (nullptr);
 }
@@ -373,7 +419,10 @@ void KaliqueVocalLabEditor::saveUserPreset()
             {
                 processor.setCurrentPresetId ("user-" + name.trim().toLowerCase()
                                                             .replaceCharacter (' ', '-'));
-                rebuildPresetMenu();
+                // The analyser only runs while there is a window to draw it in.
+    processor.getSpectrumTap().setActive (true);
+
+    rebuildPresetMenu();
             }
         }), false);
 }
@@ -432,6 +481,11 @@ bool KaliqueVocalLabEditor::keyPressed (const juce::KeyPress& key, juce::Compone
 }
 
 void KaliqueVocalLabEditor::timerCallback()
+{
+    refreshDisplays();
+}
+
+void KaliqueVocalLabEditor::refreshDisplays()
 {
     const auto now = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const auto elapsed = lastTimerSeconds > 0.0 ? juce::jlimit (0.001, 0.2, now - lastTimerSeconds)
@@ -519,10 +573,37 @@ void KaliqueVocalLabEditor::resized()
     retuneSpeedKnob->setBounds (pitchArea.removeFromLeft (pitchKnobWidth).reduced (2, 0));
     formantKnob->setBounds (pitchArea.reduced (2, 0));
 
-    // --- EQ curve along the bottom of the working area ----------------------
-    eqPanel.setBounds (bounds.removeFromBottom (92));
-    eqCurve.setBounds (eqPanel.getContentBounds());
+    // --- EQ along the bottom of the working area ----------------------------
+    //
+    // Takes a share of the height rather than a fixed strip, so making the
+    // window taller makes the EQ more usable instead of just spreading the
+    // knobs out.
+    const auto eqHeight = juce::jlimit (100, 230, juce::roundToInt (bounds.getHeight() * 0.42f));
+    eqPanel.setBounds (bounds.removeFromBottom (eqHeight));
     bounds.removeFromBottom (8);
+
+    auto eqArea = eqPanel.getContentBounds();
+
+    auto dynRow = eqArea.removeFromBottom (juce::jmin (26, eqArea.getHeight() / 4));
+    eqArea.removeFromBottom (4);
+    eqCurve.setBounds (eqArea);
+
+    dynHeading.setBounds (dynRow.removeFromLeft (52));
+
+    const auto dynCell = dynRow.getWidth() / (int) dynSliders.size();
+
+    for (size_t i = 0; i < dynSliders.size(); ++i)
+    {
+        auto cell = dynRow.removeFromLeft (i + 1 == dynSliders.size() ? dynRow.getWidth()
+                                                                      : dynCell);
+        cell.removeFromRight (6);
+
+        if (dynLabels[i] != nullptr)
+            dynLabels[i]->setBounds (cell.removeFromLeft (juce::jmin (52, cell.getWidth() / 3)));
+
+        if (dynSliders[i] != nullptr)
+            dynSliders[i]->setBounds (cell);
+    }
 
     tabs.setBounds (bounds);
 

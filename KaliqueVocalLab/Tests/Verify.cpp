@@ -12,6 +12,7 @@
     Whether it sounds good is Kalique's call, not this program's.
 */
 
+#include "PluginEditor.h"
 #include "PluginProcessor.h"
 
 #include <cmath>
@@ -133,6 +134,20 @@ float peakOf (const std::vector<float>& samples, size_t from = 0)
         peak = juce::jmax (peak, std::abs (samples[i]));
 
     return peak;
+}
+
+float rmsOf (const std::vector<float>& samples, size_t from, size_t length)
+{
+    if (from >= samples.size())
+        return 0.0f;
+
+    const auto until = juce::jmin (from + length, samples.size());
+    auto sum = 0.0;
+
+    for (auto i = from; i < until; ++i)
+        sum += (double) samples[i] * (double) samples[i];
+
+    return until > from ? (float) std::sqrt (sum / (double) (until - from)) : 0.0f;
 }
 
 float meanOf (const std::vector<float>& samples, size_t from = 0)
@@ -531,6 +546,175 @@ void testPitchBypassAtZeroAmount()
             "233.1 Hz in, " + juce::String (measured, 1) + " Hz out");
 }
 
+// ---------------------------------------------------------------------------
+/**
+    Renders a tone that is quiet for six seconds and then 12 dB louder, and
+    reports the gain the EQ applied in each stretch.
+
+    Six seconds of lead-in, not one: the slow envelope has a 1.5 second time
+    constant, and a shorter run would measure it still climbing and read
+    that as the band acting.
+
+    @param gainId   the band's gain parameter
+    @param dynId    the band's Dynamic parameter, or nullptr to leave it at 0
+*/
+struct DynamicResult { float quietDb = 0.0f, loudDb = 0.0f; };
+
+DynamicResult measureBand (const char* gainId, const char* dynId,
+                           float gainDb, float dynAmount, double toneHz)
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto burstSeconds = 6.0;
+    constexpr auto totalSeconds = 7.0;
+
+    KVL::KaliqueVocalLabProcessor processor;
+    makeChainTransparent (processor);
+    setParameter (processor, KVL::ParamID::autotuneAmt, 0.0f);
+    setParameter (processor, gainId, gainDb);
+
+    if (dynId != nullptr)
+        setParameter (processor, dynId, dynAmount);
+
+    // 12 dB is exactly the excess at which a dynamic band is defined to act
+    // in full, so the loud stretch should reach the knob setting and no
+    // further.
+    const auto quiet = juce::Decibels::decibelsToGain (-30.0f);
+    const auto loud = juce::Decibels::decibelsToGain (-18.0f);
+    const auto burstAt = sampleRate * burstSeconds;
+
+    const auto output = render (processor, sampleRate, 256, (int) (sampleRate * totalSeconds),
+        [quiet, loud, burstAt, toneHz] (int i)
+        {
+            const auto amplitude = (double) i < burstAt ? quiet : loud;
+            return amplitude * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                 * toneHz * (double) i / sampleRate);
+        });
+
+    // A sine's RMS is its amplitude over root two, so the applied gain is
+    // the ratio of measured RMS to that.
+    const auto expectedQuiet = quiet / std::sqrt (2.0f);
+    const auto expectedLoud = loud / std::sqrt (2.0f);
+
+    const auto quietRms = rmsOf (output, (size_t) (sampleRate * 5.4), (size_t) (sampleRate * 0.5));
+
+    // 60 to 260 ms after the step: the fast envelope is up and the slow one
+    // has barely moved.
+    const auto loudRms = rmsOf (output, (size_t) (sampleRate * (burstSeconds + 0.06)),
+                                (size_t) (sampleRate * 0.2));
+
+    return { dbOf (quietRms) - dbOf (expectedQuiet), dbOf (loudRms) - dbOf (expectedLoud) };
+}
+
+void testDynamicEq()
+{
+    // Each band is measured twice, static and dynamic, and the two are
+    // compared. Comparing the dynamic run against the knob setting directly
+    // would be wrong for the shelves: a high shelf cornered at 11 kHz is
+    // not yet at its full gain at the 13 kHz test tone, and that shortfall
+    // belongs to the shelf, not to the dynamics. Measuring the static run
+    // the same way cancels it.
+    const auto staticCut = measureBand (KVL::ParamID::lowMidGain, nullptr, -9.0f, 0.0f, 350.0);
+    const auto dynamicCut = measureBand (KVL::ParamID::lowMidGain, KVL::ParamID::dynLowMid,
+                                         -9.0f, 100.0f, 350.0);
+
+    report ("Dynamic 0: band ignores level",
+            std::abs (staticCut.quietDb + 9.0f) < 1.0f
+                && std::abs (staticCut.loudDb - staticCut.quietDb) < 0.5f,
+            "quiet " + juce::String (staticCut.quietDb, 1) + " dB, loud "
+            + juce::String (staticCut.loudDb, 1) + " dB, knob -9.0 dB");
+
+    report ("Dynamic cut: quiet passage left alone",
+            std::abs (dynamicCut.quietDb) < 1.5f,
+            juce::String (dynamicCut.quietDb, 1) + " dB applied, knob -9.0 dB");
+
+    report ("Dynamic cut: loud passage reaches the knob",
+            std::abs (dynamicCut.loudDb - staticCut.loudDb) < 2.5f,
+            juce::String (dynamicCut.loudDb, 1) + " dB applied against "
+            + juce::String (staticCut.loudDb, 1) + " dB static");
+
+    const auto staticBoost = measureBand (KVL::ParamID::airGain, nullptr, 9.0f, 0.0f, 13000.0);
+    const auto dynamicBoost = measureBand (KVL::ParamID::airGain, KVL::ParamID::dynAir,
+                                           9.0f, 100.0f, 13000.0);
+
+    report ("Dynamic boost: quiet passage keeps the lift",
+            std::abs (dynamicBoost.quietDb - staticBoost.quietDb) < 1.5f,
+            juce::String (dynamicBoost.quietDb, 1) + " dB applied against "
+            + juce::String (staticBoost.quietDb, 1) + " dB static");
+
+    report ("Dynamic boost: loud passage withdraws the lift",
+            std::abs (dynamicBoost.loudDb) < 1.5f,
+            juce::String (dynamicBoost.loudDb, 1) + " dB applied against "
+            + juce::String (staticBoost.loudDb, 1) + " dB static");
+
+    // --- the presets must be untouched by all of this -----------------------
+    KVL::KaliqueVocalLabProcessor fresh;
+
+    const auto allZero = *fresh.getParameters().getRawParameterValue (KVL::ParamID::dynLow) == 0.0f
+                      && *fresh.getParameters().getRawParameterValue (KVL::ParamID::dynLowMid) == 0.0f
+                      && *fresh.getParameters().getRawParameterValue (KVL::ParamID::dynPresence) == 0.0f
+                      && *fresh.getParameters().getRawParameterValue (KVL::ParamID::dynAir) == 0.0f;
+
+    report ("Dynamic controls default to off", allZero,
+            allZero ? "every factory preset sounds as it did in 0.4.0" : "a default is not zero");
+}
+
+void testSpectrumTap()
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto toneHz = 1000.0;
+
+    KVL::KaliqueVocalLabProcessor processor;
+    makeChainTransparent (processor);
+    setParameter (processor, KVL::ParamID::autotuneAmt, 0.0f);
+
+    // The editor normally does this when it opens.
+    processor.getSpectrumTap().setActive (true);
+
+    const auto amplitude = juce::Decibels::decibelsToGain (-12.0f);
+
+    render (processor, sampleRate, 512, (int) (sampleRate * 0.5),
+        [amplitude] (int i)
+        {
+            return amplitude * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                 * toneHz * (double) i / sampleRate);
+        });
+
+    auto& tap = processor.getSpectrumTap();
+    const auto gotFrame = tap.pull();
+
+    report ("Analyser: a frame reaches the display", gotFrame,
+            gotFrame ? juce::String ("one window transformed") : juce::String ("no frame"));
+
+    if (! gotFrame)
+        return;
+
+    auto peakBin = 0;
+    auto peak = 0.0f;
+
+    for (int bin = 1; bin < KVL::SpectrumTap::numBins; ++bin)
+    {
+        if (tap.getMagnitude (bin) > peak)
+        {
+            peak = tap.getMagnitude (bin);
+            peakBin = bin;
+        }
+    }
+
+    const auto peakHz = KVL::SpectrumTap::frequencyOfBin (peakBin, sampleRate);
+    const auto binWidth = sampleRate / KVL::SpectrumTap::fftSize;
+
+    report ("Analyser: the loudest bin is the tone",
+            std::abs (peakHz - toneHz) <= binWidth * 1.5,
+            juce::String (peakHz, 1) + " Hz, bin width " + juce::String (binWidth, 1) + " Hz");
+
+    // A -12 dBFS sine should read as -12 dB in its own bin, not as some
+    // arbitrary number: the window's coherent gain and the transform's
+    // scaling are both taken out in SpectrumTap::pull.
+    report ("Analyser: magnitude is calibrated",
+            std::abs (dbOf (peak) + 12.0f) < 2.0f,
+            juce::String (dbOf (peak), 1) + " dB for a -12 dBFS tone");
+}
+
 void testExtremeSettings()
 {
     constexpr auto sampleRate = 48000.0;
@@ -570,7 +754,7 @@ void testExtremeSettings()
     does Rubber Band cost on top. A single combined number hides which half
     to optimise.
 */
-double measureCpu (const char* label, bool pitchOn)
+double measureCpu (const char* label, bool pitchOn, bool dynamicOn = false, bool analyserOn = false)
 {
     constexpr auto sampleRate = 48000.0;
     constexpr auto blockSize = 512;
@@ -587,6 +771,12 @@ double measureCpu (const char* label, bool pitchOn)
     setParameter (processor, KVL::ParamID::doublingMix, 40.0f);
     setParameter (processor, KVL::ParamID::parallelCompMix, 40.0f);
     setParameter (processor, KVL::ParamID::exciterAmount, 40.0f);
+
+    for (const auto* id : { KVL::ParamID::dynLow, KVL::ParamID::dynLowMid,
+                            KVL::ParamID::dynPresence, KVL::ParamID::dynAir })
+        setParameter (processor, id, dynamicOn ? 60.0f : 0.0f);
+
+    processor.getSpectrumTap().setActive (analyserOn);
 
     processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
     processor.prepareToPlay (sampleRate, blockSize);
@@ -623,11 +813,131 @@ double measureCpu (const char* label, bool pitchOn)
 
     return load;
 }
+
+// ---------------------------------------------------------------------------
+/**
+    Renders the editor to a PNG with audio actually running through it.
+
+    Not part of the test run - it is reached with `--screenshot <dir>`. The
+    standalone build cannot do this job in a container with no sound card:
+    with no audio device there is no signal, so the analyser is empty and
+    the dynamic curve never moves, which is precisely the part worth
+    looking at. Driving the processor and the editor together from here
+    gives a picture of the plug-in doing its job.
+*/
+int writeScreenshots (const juce::String& directory)
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto blockSize = 256;
+
+    const auto outputDirectory = juce::File::getCurrentWorkingDirectory()
+                                     .getChildFile (directory);
+    outputDirectory.createDirectory();
+
+    KVL::KaliqueVocalLabProcessor processor;
+    processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
+    processor.prepareToPlay (sampleRate, blockSize);
+    processor.loadPresetById ("sza-warm-breath");
+
+    setParameter (processor, KVL::ParamID::dynLowMid, 80.0f);
+    setParameter (processor, KVL::ParamID::dynAir, 55.0f);
+    setParameter (processor, KVL::ParamID::lowMidGain, -6.0f);
+
+    std::unique_ptr<KVL::KaliqueVocalLabEditor> editor (
+        dynamic_cast<KVL::KaliqueVocalLabEditor*> (processor.createEditor()));
+
+    if (editor == nullptr)
+        return 1;
+
+    editor->setSize (760, 580);
+
+    juce::AudioBuffer<float> buffer (2, blockSize);
+    juce::MidiBuffer midi;
+    juce::Random random;
+
+    auto phase = 0.0;
+    auto position = 0;
+
+    // Roughly voice-shaped: a 180 Hz fundamental with a falling harmonic
+    // series, a wobble on the low mids so the dynamic band has something to
+    // react to, and a little noise so the top of the analyser is not empty.
+    const auto generate = [&] (int sample)
+    {
+        const auto t = (double) sample / sampleRate;
+        phase += 180.0 / sampleRate;
+
+        if (phase >= 1.0)
+            phase -= std::floor (phase);
+
+        auto value = 0.0;
+
+        for (int harmonic = 1; harmonic <= 24; ++harmonic)
+        {
+            auto weight = 1.0 / (double) (harmonic * harmonic);
+
+            if (harmonic == 2)
+                weight *= 1.0 + 0.9 * std::sin (juce::MathConstants<double>::twoPi * 0.8 * t);
+
+            value += weight * std::sin (juce::MathConstants<double>::twoPi
+                                        * (double) harmonic * phase);
+        }
+
+        value += 0.02 * (random.nextDouble() * 2.0 - 1.0);
+
+        return 0.35f * (float) value;
+    };
+
+    for (int frame = 0; frame < 90; ++frame)
+    {
+        for (int block = 0; block < 8; ++block)
+        {
+            for (int i = 0; i < blockSize; ++i)
+            {
+                const auto value = generate (position++);
+                buffer.setSample (0, i, value);
+                buffer.setSample (1, i, value);
+            }
+
+            processor.processBlock (buffer, midi);
+        }
+
+        // Driven directly rather than through the editor's timer: there is
+        // no message loop running here, so the timer would never fire and
+        // the snapshot would show a window that had never been updated.
+        editor->refreshDisplays();
+    }
+
+    const auto image = editor->createComponentSnapshot (editor->getLocalBounds(), false);
+    const auto file = outputDirectory.getChildFile ("kvl-dynamic-eq.png");
+
+    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+
+    if (stream == nullptr)
+        return 1;
+
+    stream->setPosition (0);
+    stream->truncate();
+
+    juce::PNGImageFormat png;
+
+    if (! png.writeImageToStream (image, *stream))
+        return 1;
+
+    std::printf ("wrote %s\n", file.getFullPathName().toRawUTF8());
+
+    editor.reset();
+    processor.releaseResources();
+
+    return 0;
+}
 }
 
-int main()
+int main (int argc, char* argv[])
 {
     juce::ScopedJuceInitialiser_GUI juceInitialiser;
+
+    if (argc >= 3 && juce::String (argv[1]) == "--screenshot")
+        return writeScreenshots (juce::String (argv[2]));
 
     std::printf ("Kalique Vocal Lab verification\n");
     std::printf ("==============================\n\n");
@@ -641,12 +951,18 @@ int main()
     testPitchSnap();
     testPitchBypassAtZeroAmount();
     testExtremeSettings();
+    testDynamicEq();
+    testSpectrumTap();
 
     const auto chainOnly = measureCpu ("CPU: chain only, 48 kHz / 512", false);
     const auto withPitch = measureCpu ("CPU: chain and pitch correction", true);
+    const auto withEverything = measureCpu ("CPU: everything, all four bands dynamic",
+                                            true, true, true);
 
-    std::printf ("%-46s      pitch correction adds %s points\n", "",
-                 juce::String (withPitch - chainOnly, 2).toRawUTF8());
+    std::printf ("%-46s      pitch correction adds %s points, "
+                 "dynamic EQ and analyser add %s\n", "",
+                 juce::String (withPitch - chainOnly, 2).toRawUTF8(),
+                 juce::String (withEverything - withPitch, 2).toRawUTF8());
 
     std::printf ("\n%d checks, %d failed\n", checksRun, checksFailed);
 

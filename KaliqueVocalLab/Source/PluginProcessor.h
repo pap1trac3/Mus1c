@@ -5,6 +5,7 @@
 #include "ParameterIDs.h"
 #include "PitchCorrector.h"
 #include "Presets.h"
+#include "SpectrumTap.h"
 #include "VocalChain.h"
 
 namespace KVL
@@ -65,7 +66,20 @@ public:
     float getInputLevelDb() const noexcept  { return inputLevelDb.load (std::memory_order_relaxed); }
     float getOutputLevelDb() const noexcept { return outputLevelDb.load (std::memory_order_relaxed); }
     float getGainReductionDb() const noexcept { return chain.getGainReductionDb(); }
+    /** The curve the knobs describe, ignoring any dynamic movement. */
     float getEqMagnitudeDb (float hz) const;
+
+    /** The curve the EQ is applying right now, dynamics included. */
+    float getLiveEqMagnitudeDb (float hz) const;
+
+    /** True while at least one band has its Dynamic control up. */
+    bool isEqDynamic() const;
+
+    /** How far a band is above its own recent average, 0 to 1. */
+    float getBandExcess (int band) const { return chain.getBandExcess (band); }
+
+    /** The analyser's window onto the signal just after the EQ. */
+    SpectrumTap& getSpectrumTap() noexcept { return spectrumTap; }
 
     juce::UndoManager& getUndoManager() noexcept { return undoManager; }
 
@@ -75,11 +89,15 @@ private:
     void pullParameters();
     static float levelDbOf (const juce::AudioBuffer<float>& buffer);
 
+    /** Fills an EqSettings from the parameters, before any dynamics. */
+    VocalChain::EqSettings staticEqSettings() const;
+
     juce::UndoManager undoManager;
     juce::AudioProcessorValueTreeState parameters;
 
     VocalChain chain;
     PitchCorrector pitchCorrector;
+    SpectrumTap spectrumTap;
 
     /**
         Cached raw parameter pointers.
@@ -125,6 +143,11 @@ private:
         std::atomic<float>* exciterAmount = nullptr;
         std::atomic<float>* parallelCompMix = nullptr;
         std::atomic<float>* limiterCeiling = nullptr;
+
+        std::atomic<float>* dynLow = nullptr;
+        std::atomic<float>* dynLowMid = nullptr;
+        std::atomic<float>* dynPresence = nullptr;
+        std::atomic<float>* dynAir = nullptr;
 
         std::atomic<float>* pitchKey = nullptr;
         std::atomic<float>* pitchScale = nullptr;

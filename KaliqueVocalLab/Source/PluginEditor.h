@@ -6,6 +6,8 @@
 #include "UI/LookAndFeel.h"
 #include "UI/Meters.h"
 
+#include <array>
+
 namespace KVL
 {
 /**
@@ -29,6 +31,16 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+
+    /**
+        Pulls everything the display shows from the processor.
+
+        Public and separate from the timer so an offline renderer can drive
+        it directly: the screenshot mode in Tests/Verify.cpp has no message
+        loop running and would otherwise capture a window that had never
+        been updated.
+    */
+    void refreshDisplays();
 
 private:
     void timerCallback() override;
@@ -82,6 +94,19 @@ private:
 
     SectionPanel eqPanel { "EQ" };
     EQCurve eqCurve;
+
+    /**
+        The four Dynamic amounts, laid out under the curve.
+
+        Evenly spaced rather than sitting under their bands: Low is at
+        200 Hz and Low Mid at 350 Hz, which on a log axis are nine per cent
+        of the width apart, so frequency-aligned sliders would overlap.
+    */
+    std::array<std::unique_ptr<juce::Slider>, 4> dynSliders;
+    std::array<std::unique_ptr<juce::Label>, 4> dynLabels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment>, 4>
+        dynAttachments;
+    juce::Label dynHeading { {}, "DYNAMIC" };
 
     juce::Label footer { {}, "Artist-inspired. Not affiliated with or endorsed by the artists." };
     juce::Label presetDescription;

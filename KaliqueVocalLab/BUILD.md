@@ -58,9 +58,19 @@ python3 Tests/test_presets.py
 
 The Python script checks `presets.json` against what the plug-in expects of
 it. The C++ harness renders audio through the real processor and checks
-level, DC, NaN, latency, bypass clicks and pitch snapping. Both exit non-zero
-on failure, so they drop straight into CI. See `TEST-REPORT.md` for the last
-recorded run.
+level, DC, NaN, latency, bypass clicks, pitch snapping, the dynamic EQ and
+the analyser. Both exit non-zero on failure, so they drop straight into CI.
+See `TEST-REPORT.md` for the last recorded run.
+
+The same harness can render the editor to a PNG with audio flowing through
+it, which is how the interface gets checked on a machine with no sound card:
+
+```bash
+./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
+```
+
+On a headless Linux box it needs a display to draw into; `xvfb-run` is
+enough.
 
 ## If the build fails
 

@@ -1,4 +1,4 @@
-# Kalique Vocal Lab 0.4.0 — test report
+# Kalique Vocal Lab 0.5.0 — test report
 
 Everything below was run on the machine that built the project. Where a check
 could not be run, it says so and says why; nothing is marked PASS on the
@@ -14,6 +14,7 @@ strength of reading the code.
 | JUCE | 7.0.12 |
 | Rubber Band | v3.3.0, single-translation-unit build |
 | Date | 2 December 2026 |
+| Plug-in version | 0.5.0 (preset library still 0.4.0 — its format did not change) |
 
 ## Section 10 checklist
 
@@ -41,7 +42,33 @@ strength of reading the code.
 | Standalone launches and the editor draws | **PASS** | run under Xvfb, all three tabs screenshotted |
 | Clean configure and build via FetchContent | **PASS** | JUCE and Rubber Band fetched from scratch, built |
 
-**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 22 / 22.
+### Dynamic EQ and analyser (0.5.0)
+
+Each band is measured twice, static and dynamic, and the two are compared.
+Measuring the dynamic run against the knob directly would be wrong for the
+shelves — a high shelf cornered at 11 kHz has not reached its full gain at
+the 13 kHz test tone, and that shortfall belongs to the shelf, not to the
+dynamics. The static run cancels it.
+
+Each render is a tone held for six seconds and then stepped 12 dB louder,
+which is exactly the excess at which a dynamic band is defined to act in
+full. Six seconds of lead-in because the slow envelope has a 1.5 second time
+constant; a shorter run would catch it still climbing and read that as the
+band acting.
+
+| Check | Result | Measured |
+|---|---|---|
+| Dynamic 0: the band ignores level | **PASS** | −9.0 dB quiet, −9.0 dB loud, knob −9.0 dB |
+| Dynamic cut: quiet passage left alone | **PASS** | −0.2 dB applied against a −9.0 dB knob |
+| Dynamic cut: loud passage reaches the knob | **PASS** | −7.6 dB applied, −9.0 dB static |
+| Dynamic boost: quiet passage keeps the lift | **PASS** | 6.4 dB applied, 6.5 dB static |
+| Dynamic boost: loud passage withdraws the lift | **PASS** | 1.0 dB applied, 6.5 dB static |
+| Every Dynamic control defaults to off | **PASS** | all 36 presets sound as they did in 0.4.0 |
+| Analyser: a frame reaches the display | **PASS** | one window transformed |
+| Analyser: the loudest bin is the tone | **PASS** | 1007.8 Hz for a 1 kHz tone, 23.4 Hz bins |
+| Analyser: magnitude is calibrated | **PASS** | −13.7 dB for a −12 dBFS tone |
+
+**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 32 / 32.
 
 ## The two results that are not a plain pass
 
@@ -51,9 +78,17 @@ Measured twice, because one number would hide which half to optimise:
 
 | Configuration | Load on one core |
 |---|---|
-| Full chain, pitch correction off | **6.19 %** |
-| Full chain, pitch correction on | **12.36 %** |
-| Rubber Band's share | about 6.2 points |
+| Full chain, pitch correction off | about **8 %** |
+| Full chain, pitch correction on | about **16 %** |
+| Plus all four bands dynamic and the analyser running | about **16 %** |
+| Rubber Band's share | roughly half the total |
+
+Run-to-run variance on this shared container is a couple of points — one run
+put "everything" *below* "pitch only" — so these are quoted as
+approximate. What that variance does establish is that the dynamic EQ and
+the analyser together cost less than the noise floor of the measurement:
+the detectors are skipped entirely when every Dynamic control is at zero,
+and the analyser is switched off whenever no editor is open.
 
 Both figures are the heaviest sensible setting: reverb, delay, chorus,
 doubling, parallel compression and the exciter all running at once. Measured
@@ -90,7 +125,7 @@ The first thing to check in FL Studio is **plug-in delay compensation**: the
 plug-in reports 512 samples of latency and FL must be compensating for it, or
 the vocal will sit 10.7 ms late against the beat.
 
-## Three real bugs the harness found
+## Bugs the harness found
 
 Recorded because each one would have shipped silently.
 
@@ -121,10 +156,30 @@ Recorded because each one would have shipped silently.
    parameter values on the message thread rather than read off the live
    filters while the audio thread is using them.
 
-A fourth, smaller one: parameter readouts printed `38.0000000 %` because
-`AudioParameterFloat` falls back to default double formatting when no string
-function is supplied. The formatting now lives on the parameter, so FL
-Studio's automation lane reads the same text the knob does.
+4. **Parameter readouts printed `38.0000000 %`**, because
+   `AudioParameterFloat` falls back to default formatting when no string
+   function is supplied. The formatting now lives on the parameter, so FL
+   Studio's automation lane reads the same text the knob does.
+
+5. **`juce::String (value, 0)` does not mean "no decimals".** JUCE reads a
+   decimal count of zero as "shortest exact representation", so it prints
+   `70` for 70.0 but `70.3124` for a knob dragged off a round number — and
+   it printed `+52.5177 cents` across the pitch bar it was covering. Every
+   zero-decimal readout now goes through `roundToInt`. The preset values
+   happen to be round numbers, which is why the screenshots looked right
+   until something was dragged.
+
+6. **The look and feel threw away every font the editor set.** The
+   `getLabelFont` override derived a size from the label's height and
+   ignored `Label::setFont` entirely, which silently inflated the small
+   captions until they truncated to `Low...` and `DYN...`. It now returns
+   the label's own font.
+
+Numbers 4 to 6 were all found by rendering the editor and looking at it,
+which is why `KaliqueVocalLabVerify --screenshot <dir>` exists: it drives
+the processor and the editor together and writes a PNG, so the interface
+can be checked with real audio flowing through it on a machine with no
+sound card.
 
 ## How to re-run all of this
 
@@ -133,6 +188,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 python3 Tests/test_presets.py
 ./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify
+
+# and, to look at the interface with audio running through it
+./build/KaliqueVocalLabVerify_artefacts/Release/KaliqueVocalLabVerify --screenshot shots
 ```
 
 Both test programs exit non-zero on failure.

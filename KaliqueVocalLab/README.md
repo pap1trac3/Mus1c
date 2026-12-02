@@ -5,7 +5,9 @@ settings that make a modern rap or pop vocal sit in a beat are well known, so
 the plug-in should start from one of them and let you fix the three things
 that are wrong for your voice.
 
-36 presets, 32 parameters, 16 stages, and real pitch correction.
+36 presets, 32 parameters, 16 stages, real pitch correction, and a four-band
+EQ you can drag — with each band able to follow the signal instead of sitting
+at a fixed gain.
 
 ```
 Gate -> Auto Gain -> Input -> High Pass -> De-Esser -> 4-band EQ ->
@@ -13,7 +15,7 @@ Compressor -> Parallel Compressor -> Saturation -> Exciter ->
 PITCH CORRECTION -> Chorus -> Doubler -> Reverb -> Delay -> Width -> Output
 ```
 
-- **Version** 0.4.0
+- **Version** 0.5.0
 - **Formats** VST3, Standalone everywhere; AU additionally on macOS
 - **Latency** 512 samples, 10.7 ms at 48 kHz, constant
 - **Build** see [BUILD.md](BUILD.md) — two commands, no manual dependencies
@@ -61,6 +63,63 @@ This is the one decision in the project that is not a technical one. It is
 flagged here rather than buried because it has to be made before the plug-in
 leaves your machine.
 
+## The EQ is dynamic
+
+Each of the four bands has a **Dynamic** control under the curve. At 0 the
+band is the fixed filter it has always been. Turn it up and the band starts
+listening to itself.
+
+What "listening" means, precisely: a detector shaped like the band itself
+(a low pass under the Low shelf, a band pass under each peak, a high pass
+over the Air shelf) runs a fast envelope and a slow one, and the band reacts
+to how far the fast one is above the slow one. The slow envelope tracks the
+fast one rather than the raw signal, so on a steady note the two agree
+exactly and the band does nothing. Twelve decibels above its own recent
+average is where a band acts in full.
+
+The threshold is therefore **relative, and there is no threshold control**.
+That is deliberate. A vocal has perhaps 25 dB less energy at 11 kHz than at
+200 Hz, so any shared absolute threshold would have left the Air band dead
+and needed per-band calibration — four more knobs to set before anything
+happened. Relative means one control per band, working the same way on all
+four, at any input level.
+
+One rule covers cuts and boosts, because both mean the same thing — let the
+band act on the loud moments and leave the rest alone:
+
+- A **cut deepens** as the band gets loud. A −6 dB Low Mid at Dynamic 100
+  does nothing on a quiet line and takes out the full 6 dB when the vocal
+  goes boxy.
+- A **boost withdraws** as the band gets loud. A +4 dB Air lift stays up on
+  a soft phrase and backs off on a harsh one, so it stops feeding sibilance.
+
+Measured, from the test harness: a −9 dB Low Mid at Dynamic 100 applies
+**−0.2 dB** through a quiet passage and **−7.6 dB** when the band jumps
+12 dB, against **−9.0 dB** for the same band held static. A +9 dB Air shelf
+applies **6.4 dB** quiet and **1.0 dB** loud, against 6.5 dB static.
+
+All four Dynamic controls default to 0 and are **not** preset parameters, so
+every one of the 36 factory presets sounds exactly as it did in 0.4.0.
+`presets.json` is untouched.
+
+### The display
+
+The EQ panel shows three things on one log-frequency axis:
+
+- An **analyser** of the signal as it leaves the EQ — so it shows what the
+  curve has just done, not what the compressor and reverb did afterwards. It
+  falls at 24 dB per second. It only runs while a window is open; with the
+  editor closed it costs nothing.
+- The **curve**, drawn twice when any band is dynamic: a dashed ghost for
+  what the knobs say and a solid line for what the EQ is applying this
+  instant. When nothing is dynamic the two are identical and only one is
+  drawn, so a second line never appears without meaning something.
+- Four **handles** you drag to set the band gains, with proper begin and end
+  gestures so a host records the move as one automation pass rather than a
+  scatter of values. Double-click a handle for flat. When a band is dynamic
+  a ring fills around its handle as the detector finds energy — that is the
+  part that tells you the band is about to move.
+
 ## Presets
 
 36 presets, each named after the sound rather than the artist, with the
@@ -82,7 +141,9 @@ account.
 
 ## The interface
 
-720 × 480, resizable between 620 × 420 and 900 × 600.
+720 × 560, resizable between 640 × 460 and 1000 × 780. The EQ takes a share
+of the height rather than a fixed strip, so a taller window makes the EQ more
+usable instead of just spreading the knobs out.
 
 - **Top bar** — searchable preset menu, A/B snapshots with a copy button,
   Save, Bypass.
@@ -94,7 +155,8 @@ account.
   *Space* holds reverb, delay, chorus and doubling; *Dynamics* holds the gate,
   the compressor, parallel compression, the exciter and the ceiling.
 - **Meters** — input, gain reduction and output, refreshed at 30 Hz.
-- **EQ curve** — drawn from the same coefficient maths the audio goes through.
+- **EQ** — analyser, live and static curves, draggable handles, and the four
+  Dynamic amounts. See above.
 
 **Keyboard:** up and down step through presets, space toggles bypass.
 
@@ -115,12 +177,14 @@ No internet access, no telemetry, no analytics, no licence check.
 
 ## Known limitations
 
-- **CPU.** On the cloud container this was built on, one instance costs about
-  **12.4 %** of one core at 48 kHz / 512 samples with pitch correction
-  running, and **6.2 %** with it off. The brief asked for under 5 % on a
-  modern CPU; this machine is a shared virtual one and will be slower than a
-  real workstation, but the figure is reported as measured rather than
-  adjusted. Rubber Band is about half the cost.
+- **CPU.** On the cloud container this was built on, one instance costs
+  roughly **16 %** of one core at 48 kHz / 512 samples with pitch correction
+  running and about **8 %** with it off. The brief asked for under 5 % on a
+  modern CPU; this machine is a shared virtual one and run-to-run variance
+  is a couple of points, but the figures are reported as measured rather
+  than adjusted. Rubber Band is about half the cost. The dynamic EQ and the
+  analyser together come in below that variance — with all four bands
+  dynamic and the display open, the difference is not measurable here.
 - **AU is not built or validated here.** `juce_add_plugin` adds the AU format
   only on macOS, and this was built on Linux, so AU has never been compiled
   or run through `auval`.
@@ -133,6 +197,9 @@ No internet access, no telemetry, no analytics, no licence check.
   tap rather than a physical model.
 - The doubler and the delay are stereo effects; in a mono-out configuration
   they still work but the ping-pong delay collapses to a single tap.
+- **The EQ band frequencies are fixed** at 200, 350, 4000 and 11000 Hz.
+  Handles drag vertically only. Movable frequencies would change what a
+  preset means, and the 36 presets were authored against these four.
 
 ## Layout
 
@@ -144,9 +211,10 @@ Source/
   PluginProcessor.*     parameters, state, the orchestrated chain
   PluginEditor.*        the window
   PitchCorrector.*      YIN detection, scale quantisation, Rubber Band
-  VocalChain.*          the other fifteen stages
+  VocalChain.*          the other fifteen stages, and the dynamic EQ
+  SpectrumTap.h         the analyser's lock-free window onto the audio
   Presets.*             parsing the embedded JSON, user presets
-  UI/                   look and feel, knobs, meters, EQ curve
+  UI/                   look and feel, knobs, meters, the EQ display
 Tests/
   test_presets.py       presets.json against what the plug-in expects
   Verify.cpp            offline audio checks against the real processor
