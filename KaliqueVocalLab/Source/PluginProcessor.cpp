@@ -209,6 +209,13 @@ juce::AudioProcessorValueTreeState::ParameterLayout KaliqueVocalLabProcessor::cr
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { ParamID::bypass, 1 }, "Bypass", false));
 
+    // Not automatable: flipping it changes the reported latency, and a host
+    // rebuilding its delay compensation on every bar of an automation lane
+    // is not something anyone wants.
+    layout.add (std::make_unique<juce::AudioParameterBool> (
+        juce::ParameterID { ParamID::lowLatency, 1 }, "Low Latency", false,
+        juce::AudioParameterBoolAttributes().withAutomatable (false)));
+
     return layout;
 }
 
@@ -261,6 +268,7 @@ KaliqueVocalLabProcessor::KaliqueVocalLabProcessor()
     raw.formantShift     = parameters.getRawParameterValue (ParamID::formantShift);
     raw.autoGain         = parameters.getRawParameterValue (ParamID::autoGain);
     raw.bypass           = parameters.getRawParameterValue (ParamID::bypass);
+    raw.lowLatency       = parameters.getRawParameterValue (ParamID::lowLatency);
 
     // A null here means a descriptor and a ParamID have gone out of step,
     // which would silently read the wrong control at runtime.
@@ -269,9 +277,49 @@ KaliqueVocalLabProcessor::KaliqueVocalLabProcessor()
              && raw.pitchKey != nullptr && raw.bypass != nullptr);
 
     chain.setSpectrumTap (&spectrumTap);
+    parameters.addParameterListener (ParamID::lowLatency, this);
 }
 
-KaliqueVocalLabProcessor::~KaliqueVocalLabProcessor() = default;
+KaliqueVocalLabProcessor::~KaliqueVocalLabProcessor()
+{
+    parameters.removeParameterListener (ParamID::lowLatency, this);
+    cancelPendingUpdate();
+}
+
+void KaliqueVocalLabProcessor::parameterChanged (const juce::String&, float)
+{
+    triggerAsyncUpdate();
+}
+
+void KaliqueVocalLabProcessor::handleAsyncUpdate()
+{
+    updateReportedLatency();
+}
+
+void KaliqueVocalLabProcessor::updateReportedLatency()
+{
+    const auto trackingMode = raw.lowLatency != nullptr && *raw.lowLatency > 0.5f;
+
+    setLatencySamples (trackingMode ? 0 : pitchCorrector.getMaxLatencySamples());
+}
+
+bool KaliqueVocalLabProcessor::isLowLatency() const
+{
+    return raw.lowLatency != nullptr && *raw.lowLatency > 0.5f;
+}
+
+double KaliqueVocalLabProcessor::getLatencyMilliseconds() const
+{
+    const auto rate = getSampleRate() > 1000.0 ? getSampleRate() : 48000.0;
+
+    // Derived from the parameter, not from getLatencySamples. What the host
+    // has been told only catches up on the next message-loop tick, and in
+    // that gap the readout would still say 10.7 ms over a signal that was
+    // already running flat out. This says what the audio is doing.
+    const auto samples = isLowLatency() ? 0 : pitchCorrector.getMaxLatencySamples();
+
+    return 1000.0 * (double) samples / rate;
+}
 
 // ---------------------------------------------------------------------------
 void KaliqueVocalLabProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
@@ -286,14 +334,14 @@ void KaliqueVocalLabProcessor::prepareToPlay (double sampleRate, int samplesPerB
     chain.prepare (spec);
     pitchCorrector.prepare (sampleRate, samplesPerBlock, channels);
 
-    const auto latency = pitchCorrector.getLatencySamples();
+    pitchCorrector.setLowLatency (isLowLatency());
+    updateReportedLatency();
 
-    // The host is told once, here, and the figure never changes at runtime:
-    // the pitch corrector runs a matched delay at Amount 0 rather than
-    // switching its latency, so nothing ever forces the host to re-sync.
-    setLatencySamples (latency);
+    // Sized for the engine's full latency whatever mode we are in, so that
+    // switching into tracking mode and back never needs a reallocation.
+    const auto maxLatency = pitchCorrector.getMaxLatencySamples();
 
-    bypassBuffer.setSize (channels, juce::jmax (samplesPerBlock, latency) + samplesPerBlock + 8,
+    bypassBuffer.setSize (channels, juce::jmax (samplesPerBlock, maxLatency) + samplesPerBlock + 8,
                           false, true, false);
     dryBuffer.setSize (channels, samplesPerBlock, false, true, false);
 
@@ -374,6 +422,7 @@ void KaliqueVocalLabProcessor::pullParameters()
     pitchCorrector.setKey ((int) *raw.pitchKey);
     pitchCorrector.setScale ((PitchCorrector::Scale) juce::jlimit (0, 4, (int) *raw.pitchScale));
     pitchCorrector.setFormantShiftSemitones (*raw.formantShift);
+    pitchCorrector.setLowLatency (*raw.lowLatency > 0.5f);
 }
 
 VocalChain::EqSettings KaliqueVocalLabProcessor::staticEqSettings() const

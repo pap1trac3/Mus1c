@@ -143,6 +143,12 @@ ClassicView::ClassicView (KaliqueVocalLabProcessor& p)
     bypassAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
         processor.getParameters(), ParamID::bypass, bypassButton);
 
+    lowLatencyButton.setTooltip ("Tracking mode: zero latency for recording, with pitch "
+                                 "correction off while it is on. Set it between takes.");
+    addAndMakeVisible (lowLatencyButton);
+    lowLatencyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.getParameters(), ParamID::lowLatency, lowLatencyButton);
+
     // --- Pitch --------------------------------------------------------------
     addAndMakeVisible (pitchPanel);
     pitchPanel.addAndMakeVisible (pitchReadout);
@@ -513,6 +519,8 @@ void ClassicView::resized()
 
     title.setBounds (top.removeFromLeft (170));
     bypassButton.setBounds (top.removeFromRight (70));
+    top.removeFromRight (4);
+    lowLatencyButton.setBounds (top.removeFromRight (70));
     top.removeFromRight (4);
     saveButton.setBounds (top.removeFromRight (52));
     top.removeFromRight (4);

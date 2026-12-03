@@ -92,12 +92,21 @@ void PitchCorrector::prepare (double sampleRate, int maximumBlockSize, int numCh
                                                        options, 1.0, 1.0);
     stretcher->setMaxProcessSize ((size_t) maxBlock);
 
+    // 20 ms to cross between the engine path and straight through, the same
+    // ramp every other audible change in this plug-in uses.
+    lowLatencyRampPerSample = 1.0f / (float) juce::jmax (1.0, 0.02 * hostSampleRate);
+
     latencySamples = (int) stretcher->getStartDelay();
 
     retrieveBuffer.setSize (channels, maxBlock + 64, false, true, false);
     outputFifo.setSize (channels, maxBlock * 4 + latencySamples + 64, false, true, false);
     bypassDelay.setSize (channels, juce::jmax (1, latencySamples) + 1, false, true, false);
     dryDelayed.setSize (channels, maxBlock, false, true, false);
+    primeSilence.setSize (channels, juce::jmax (1, (int) stretcher->getPreferredStartPad()),
+                          false, true, false);
+
+    lowLatencyGain = lowLatency ? 1.0f : 0.0f;
+    stretcherIdle = lowLatency;
 
     reset();
 }
@@ -133,15 +142,15 @@ void PitchCorrector::reset()
 
         // Pad the start so the first real sample lands where Rubber Band
         // says it will; the reported latency then describes the whole path.
-        const auto pad = (int) stretcher->getPreferredStartPad();
+        const auto pad = juce::jmin ((int) stretcher->getPreferredStartPad(),
+                                     primeSilence.getNumSamples());
 
         if (pad > 0)
         {
-            juce::AudioBuffer<float> silence (channels, pad);
-            silence.clear();
+            primeSilence.clear();
 
-            const float* pointers[2] = { silence.getReadPointer (0),
-                                         channels > 1 ? silence.getReadPointer (1) : nullptr };
+            const float* pointers[2] = { primeSilence.getReadPointer (0),
+                                         channels > 1 ? primeSilence.getReadPointer (1) : nullptr };
             stretcher->process (pointers, (size_t) pad, false);
         }
     }
@@ -345,8 +354,29 @@ void PitchCorrector::process (juce::AudioBuffer<float>& buffer)
         runDetection();
     }
 
+    // --- tracking mode ------------------------------------------------------
+    //
+    // Detection above this point runs either way: it only looks at samples
+    // that have already gone past, so it adds no delay, and the singer
+    // still gets a note readout while tracking.
+    const auto wasIdle = stretcherIdle;
+    const auto fullyLowLatency = lowLatency && lowLatencyGain >= 0.9999f;
+
+    if (wasIdle && ! fullyLowLatency)
+    {
+        // Coming back out of tracking mode. The engine has been sitting
+        // unfed, so its window holds whatever was in it 20 minutes ago;
+        // priming it again is what stops that arriving as a burst. The
+        // crossfade below covers the few milliseconds it takes to fill.
+        reset();
+        lowLatencyGain = 1.0f;
+    }
+
+    stretcherIdle = fullyLowLatency;
+
     const auto amount = amountPercent * 0.01f;
-    const auto wantEngine = amount > 0.001f || std::abs (formantShift) > 0.001f;
+    const auto wantEngine = (amount > 0.001f || std::abs (formantShift) > 0.001f)
+                            && ! fullyLowLatency;
 
     // One-pole on the correction. retune 0 ms snaps instantly, which is the
     // hard-tuned sound; longer values glide and leave vibrato alone.
@@ -357,10 +387,13 @@ void PitchCorrector::process (juce::AudioBuffer<float>& buffer)
     const auto desired = targetSemitones * amount;
     currentSemitones = desired + coefficient * (currentSemitones - desired);
 
-    stretcher->setPitchScale (std::pow (2.0, currentSemitones / 12.0));
-    stretcher->setFormantScale (std::abs (formantShift) > 0.001f
-                                  ? std::pow (2.0, formantShift / 12.0)
-                                  : 0.0);
+    if (! fullyLowLatency)
+    {
+        stretcher->setPitchScale (std::pow (2.0, currentSemitones / 12.0));
+        stretcher->setFormantScale (std::abs (formantShift) > 0.001f
+                                      ? std::pow (2.0, formantShift / 12.0)
+                                      : 0.0);
+    }
 
     // --- Bypass path: a plain delay of exactly the engine's latency --------
     const auto delayLength = bypassDelay.getNumSamples();
@@ -386,6 +419,12 @@ void PitchCorrector::process (juce::AudioBuffer<float>& buffer)
     }
 
     // --- Engine path --------------------------------------------------------
+    //
+    // Skipped outright in tracking mode, which is where the CPU saving
+    // comes from: Rubber Band is about half of this plug-in's cost, and a
+    // tracking session is exactly when the buffer size is smallest.
+    if (! fullyLowLatency)
+    {
     const float* inputPointers[2] = { buffer.getReadPointer (0),
                                       numChannels > 1 ? buffer.getReadPointer (1)
                                                       : buffer.getReadPointer (0) };
@@ -415,10 +454,15 @@ void PitchCorrector::process (juce::AudioBuffer<float>& buffer)
 
         fifoFill += got;
     }
+    }
 
     // Crossfade between the two paths so switching Amount off mid-phrase
-    // does not click.
+    // does not click, and a second crossfade from the whole engine path to
+    // the undelayed input for tracking mode. Jumping 512 samples forward in
+    // time is a discontinuity like any other and would click just as loudly.
     const auto targetEngagement = wantEngine ? 1.0f : 0.0f;
+    const auto targetLowLatency = lowLatency ? 1.0f : 0.0f;
+    auto endLowLatencyGain = lowLatencyGain;
 
     for (int channel = 0; channel < numChannels; ++channel)
     {
@@ -426,19 +470,33 @@ void PitchCorrector::process (juce::AudioBuffer<float>& buffer)
         const auto* dry = dryDelayed.getReadPointer (channel);
         const auto* wet = outputFifo.getReadPointer (juce::jmin (channel, outputFifo.getNumChannels() - 1));
         auto gain = engagementGain;
+        auto lowGain = lowLatencyGain;
 
         for (int i = 0; i < numSamples; ++i)
         {
             gain += juce::jlimit (-engagementRampPerBlock, engagementRampPerBlock,
                                   targetEngagement - gain) * 0.02f;
 
+            lowGain += juce::jlimit (-lowLatencyRampPerSample, lowLatencyRampPerSample,
+                                     targetLowLatency - lowGain);
+
+            // Read before writing: the buffer still holds the input at this
+            // point, and that input is exactly the zero-latency signal.
+            const auto direct = out[i];
             const auto wetSample = i < fifoFill ? wet[i] : dry[i];
-            out[i] = dry[i] + gain * (wetSample - dry[i]);
+            const auto engine = dry[i] + gain * (wetSample - dry[i]);
+
+            out[i] = engine + lowGain * (direct - engine);
         }
 
         if (channel == numChannels - 1)
+        {
             engagementGain = gain;
+            endLowLatencyGain = lowGain;
+        }
     }
+
+    lowLatencyGain = endLowLatencyGain;
 
     // Consume what was used and shuffle the remainder down.
     const auto consumed = juce::jmin (fifoFill, numSamples);

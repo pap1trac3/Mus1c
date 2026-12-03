@@ -1,4 +1,4 @@
-# Kalique Vocal Lab 0.7.0 — test report
+# Kalique Vocal Lab 0.7.1 — test report
 
 Everything below was run on the machine that built the project. Where a check
 could not be run, it says so and says why; nothing is marked PASS on the
@@ -14,7 +14,7 @@ strength of reading the code.
 | JUCE | 7.0.12 |
 | Rubber Band | v3.3.0, single-translation-unit build |
 | Date | 2 December 2026 |
-| Plug-in version | 0.7.0 (preset library still 0.4.0 — its format did not change) |
+| Plug-in version | 0.7.1 (preset library still 0.4.0 — its format did not change) |
 
 ## Section 10 checklist
 
@@ -68,6 +68,27 @@ band acting.
 | Analyser: the loudest bin is the tone | **PASS** | 1007.8 Hz for a 1 kHz tone, 23.4 Hz bins |
 | Analyser: magnitude is calibrated | **PASS** | −13.7 dB for a −12 dBFS tone |
 
+### Low Latency / tracking mode (0.7.1)
+
+| Check | Result | Measured |
+|---|---|---|
+| Reported latency drops to zero and comes back | **PASS** | 512 → 0 → 512 samples |
+| The signal really is undelayed | **PASS** | click in at 2048, out at 2048 |
+| Normal mode still delays by the engine's latency | **PASS** | 513 samples |
+| Pitch correction is off, as it must be | **PASS** | 233.1 Hz in, 233.2 Hz out (249.7 Hz when corrected) |
+| Switching it on does not click | **PASS** | −84.5 dBFS against a −40 dBFS budget |
+| CPU while recording | **PASS** | **2.21 %** of a core against 17.23 % |
+
+The click test is the one that matters: a single impulse through an
+otherwise transparent chain comes out at the sample it went in at. That is
+where the latency actually is, whatever the plug-in reports. Reporting zero
+while still delaying would have passed a check on `getLatencySamples` alone.
+
+The correction check is deliberately written to fail if correction still
+worked. A build where an off-scale note still got pulled onto the scale in
+tracking mode would mean the 512-sample window was still being filled, and
+therefore that the latency had not gone anywhere.
+
 ### Interface (0.7.0, Minimal Liquid)
 
 Every one of these drives the real components with synthesised pointer
@@ -108,7 +129,7 @@ changed. The view marks the header and the voice pill dirty each frame and
 the whole window only twelve times a second, which is when the background
 blobs have moved somewhere worth seeing.
 
-**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 46 / 46.
+**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 52 / 52.
 
 ## The two results that are not a plain pass
 
@@ -118,14 +139,17 @@ Measured twice, because one number would hide which half to optimise:
 
 | Configuration | Load on one core |
 |---|---|
-| Full chain, pitch correction off | about **8 %** |
-| Full chain, pitch correction on | about **16 %** |
+| Full chain, pitch correction off | about **7 %** |
+| Full chain, pitch correction on | about **15 %** |
+| Tracking mode (Low Latency on) | about **2 %** |
 | Plus all four bands dynamic and the analyser running | about **16 %** |
 | Rubber Band's share | roughly half the total |
 
 Run-to-run variance on this shared container is a couple of points — one run
 put "everything" *below* "pitch only" — so these are quoted as
-approximate. What that variance does establish is that the dynamic EQ and
+approximate. Tracking mode is the one figure comfortably inside the brief's
+5 % target, and it is the mode you are in when buffer sizes are smallest.
+What the variance does establish is that the dynamic EQ and
 the analyser together cost less than the noise floor of the measurement:
 the detectors are skipped entirely when every Dynamic control is at zero,
 and the analyser is switched off whenever no editor is open.
@@ -228,7 +252,20 @@ Recorded because each one would have shipped silently.
    again when it closes, which also keeps the saving: no window open, no
    analyser, no cost.
 
-Numbers 4 to 8 were all found by rendering the editor and looking at it,
+9. **`PitchCorrector::reset()` allocated a buffer.** It built the engine's
+   priming silence on the spot, which was harmless while reset was only
+   ever called from `prepareToPlay` — and a real-time violation the moment
+   tracking mode started calling it from `processBlock` to re-prime the
+   engine on the way back in. The buffer is allocated in `prepare` now.
+   Found by reading the function before calling it from a new place, not
+   by a test.
+
+10. **The latency readout lagged the button by a message-loop tick.** It
+    read `getLatencySamples()`, which only updates when the async handler
+    runs, so it still said 10.7 ms over a signal that was already running
+    flat out. It is derived from the parameter now.
+
+Numbers 4 to 8 and 10 were found by rendering the editor and looking at it,
 which is why `KaliqueVocalLabVerify --screenshot <dir>` exists: it drives
 the processor and the editor together and writes a PNG, so the interface
 can be checked with real audio flowing through it on a machine with no

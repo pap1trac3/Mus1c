@@ -69,6 +69,16 @@ namespace KVL::ParamID
     inline constexpr auto autoGain     = "autoGain";
     inline constexpr auto bypass       = "bypass";
 
+    /**
+        Tracking mode. Not automatable, deliberately.
+
+        Flipping it changes the plug-in's reported latency, which makes the
+        host rebuild its delay compensation. That is fine when a person
+        presses a button between takes and bad if an automation lane does
+        it on every bar.
+    */
+    inline constexpr auto lowLatency   = "lowLatency";
+
     /** The 32 preset parameters, in presets.json's own key order. */
     struct PresetKeyMap { const char* jsonKey; const char* paramId; };
 

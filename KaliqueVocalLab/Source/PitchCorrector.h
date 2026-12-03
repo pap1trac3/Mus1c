@@ -65,8 +65,28 @@ public:
     void setScale (Scale s) noexcept               { scale = s; }
     void setFormantShiftSemitones (float s) noexcept { formantShift = juce::jlimit (-12.0f, 12.0f, s); }
 
-    /** Constant, whatever the amount, so the host never re-syncs. */
-    int getLatencySamples() const noexcept         { return latencySamples; }
+    /**
+        Tracking mode: no latency, and therefore no pitch correction.
+
+        There is no third option. Rubber Band needs a window of audio before
+        it can shift anything, and at 48 kHz that window is 512 samples -
+        10.7 ms the singer hears in their headphones as a slap behind their
+        own voice. Plug-in delay compensation does not help them: it aligns
+        the recorded track with the session, long after the take.
+
+        So this is a choice, not a free win. On, the chain adds nothing and
+        the voice is immediate, but nothing is being tuned. Off, correction
+        works and the 512 samples come back. Detection keeps running either
+        way, so the note readout still tells the singer where they are.
+    */
+    void setLowLatency (bool shouldBeLowLatency) noexcept { lowLatency = shouldBeLowLatency; }
+    bool isLowLatency() const noexcept             { return lowLatency; }
+
+    /** 0 in tracking mode, otherwise the engine's constant latency. */
+    int getLatencySamples() const noexcept         { return lowLatency ? 0 : latencySamples; }
+
+    /** What the engine needs when it is running, for sizing buffers. */
+    int getMaxLatencySamples() const noexcept      { return latencySamples; }
 
     void process (juce::AudioBuffer<float>& buffer);
 
@@ -134,10 +154,26 @@ private:
     /** Pre-allocated: processBlock must never touch the heap. */
     juce::AudioBuffer<float> dryDelayed;
 
+    /**
+        The silence that primes the engine, allocated once.
+
+        reset() used to build this buffer on the spot, which was fine while
+        reset() was only ever called from prepareToPlay. Tracking mode calls
+        it from processBlock to re-prime the engine on the way back in, and
+        a heap allocation there would break the one rule this plug-in has.
+    */
+    juce::AudioBuffer<float> primeSilence;
+
     double hostSampleRate = 44100.0;
     int maxBlock = 512;
     int channels = 2;
     int latencySamples = 0;
+    bool lowLatency = false;
+
+    /** 0 is the engine path, 1 is straight through. Ramped, never switched. */
+    float lowLatencyGain = 0.0f;
+    float lowLatencyRampPerSample = 0.001f;
+    bool stretcherIdle = false;
     bool engineActive = false;
     float engagementGain = 0.0f;                   // crossfade in and out of bypass
 

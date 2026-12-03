@@ -91,6 +91,7 @@ private:
 
     LiquidLookAndFeel look;
     juce::TextEditor search;
+    juce::TextButton lowLatencyButton { "Low Latency" };
     juce::TextButton settingsButton { "Settings" };
     juce::TextButton detailsButton { "Details" };
     juce::TextButton talkButton { "Hold to talk" };
@@ -100,6 +101,8 @@ private:
     std::array<std::unique_ptr<SmallOrb>, 4> effectOrbs;
     std::vector<std::unique_ptr<MinimalSlider>> detailSliders;
     EQCurve eqCurve;
+
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lowLatencyAttachment;
 
     void renderBackground();
 
@@ -131,6 +134,7 @@ private:
     float rippleCountdown = 0.0f;
 
     juce::Rectangle<int> orbArea, drawerArea, voiceArea, headerArea, bubbleArea;
+    juce::Rectangle<int> latencyReadout;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LiquidView)
 };

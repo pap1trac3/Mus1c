@@ -176,12 +176,15 @@ void LiquidLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
     const auto bounds = button.getLocalBounds().toFloat().reduced (0.5f);
     const auto radius = bounds.getHeight() * 0.5f;
 
-    auto fill = theme->card;
+    // A toggle that is on fills with the accent. Without this a latched
+    // button looked exactly like an unlatched one, which for something
+    // that changes the plug-in's latency is not a detail.
+    auto fill = button.getToggleState() ? theme->accent : theme->card;
 
     if (down)
-        fill = theme->accent.withAlpha (0.18f);
+        fill = fill.interpolatedWith (theme->accent, 0.35f).withMultipliedBrightness (0.95f);
     else if (highlighted)
-        fill = theme->card.interpolatedWith (theme->accent, 0.08f);
+        fill = fill.interpolatedWith (theme->accent, 0.12f);
 
     g.setColour (theme->cardShadow);
     g.fillRoundedRectangle (bounds.translated (0.0f, 1.0f), radius);
@@ -189,14 +192,17 @@ void LiquidLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& b
     g.setColour (fill);
     g.fillRoundedRectangle (bounds, radius);
 
-    g.setColour (down || highlighted ? theme->accent : theme->cardBorder);
-    g.drawRoundedRectangle (bounds, radius, down || highlighted ? 1.5f : 1.0f);
+    g.setColour (button.getToggleState() || down || highlighted ? theme->accent
+                                                                : theme->cardBorder);
+    g.drawRoundedRectangle (bounds, radius,
+                            button.getToggleState() || down || highlighted ? 1.5f : 1.0f);
 }
 
 void LiquidLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button,
                                         bool, bool down)
 {
-    g.setColour (down ? theme->accent : theme->text);
+    g.setColour (button.getToggleState() ? theme->card
+                                         : (down ? theme->accent : theme->text));
     g.setFont (Fonts::body (12.0f, true));
     g.drawText (button.getButtonText(), button.getLocalBounds(),
                 juce::Justification::centred, false);

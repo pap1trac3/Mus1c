@@ -816,6 +816,216 @@ double measureCpu (const char* label, bool pitchOn, bool dynamicOn = false, bool
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
+/**
+    Tracking mode.
+
+    The claim is narrow and worth checking precisely: the plug-in reports
+    zero latency, the signal really does come out undelayed, and pitch
+    correction is off while it is on. The last one is not a shortcoming to
+    be glossed over - it is the trade the button makes, and a build where
+    correction quietly still worked would mean the latency had not actually
+    gone anywhere.
+*/
+void testLowLatency()
+{
+    constexpr auto sampleRate = 48000.0;
+    constexpr auto blockSize = 256;
+
+    // --- reported latency ---------------------------------------------------
+    {
+        KVL::KaliqueVocalLabProcessor processor;
+        processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
+        processor.prepareToPlay (sampleRate, blockSize);
+
+        const auto normal = processor.getLatencySamples();
+
+        setParameter (processor, KVL::ParamID::lowLatency, 1.0f);
+        processor.prepareToPlay (sampleRate, blockSize);
+        const auto tracking = processor.getLatencySamples();
+
+        setParameter (processor, KVL::ParamID::lowLatency, 0.0f);
+        processor.prepareToPlay (sampleRate, blockSize);
+        const auto restored = processor.getLatencySamples();
+
+        report ("Tracking mode: reported latency drops to zero",
+                normal > 0 && tracking == 0 && restored == normal,
+                juce::String (normal) + " samples normally, " + juce::String (tracking)
+                + " tracking, " + juce::String (restored) + " back again");
+
+        processor.releaseResources();
+    }
+
+    // --- the signal really is undelayed -------------------------------------
+    //
+    // A single click through an otherwise transparent chain: where it comes
+    // out is where the latency actually is, whatever the plug-in reports.
+    const auto clickPosition = 2048;
+
+    const auto findClick = [] (const std::vector<float>& samples, int from)
+    {
+        auto best = -1;
+        auto peak = 0.01f;
+
+        for (auto i = (size_t) from; i < samples.size(); ++i)
+        {
+            if (std::abs (samples[i]) > peak)
+            {
+                peak = std::abs (samples[i]);
+                best = (int) i;
+            }
+        }
+
+        return best;
+    };
+
+    const auto renderClick = [&] (bool tracking)
+    {
+        KVL::KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, KVL::ParamID::autotuneAmt, 0.0f);
+        setParameter (processor, KVL::ParamID::lowLatency, tracking ? 1.0f : 0.0f);
+
+        return render (processor, sampleRate, blockSize, 8192,
+            [clickPosition] (int i) { return i == clickPosition ? 0.7f : 0.0f; });
+    };
+
+    const auto normalClick = findClick (renderClick (false), clickPosition - 64);
+    const auto trackingClick = findClick (renderClick (true), clickPosition - 64);
+
+    report ("Tracking mode: the click comes out undelayed",
+            trackingClick >= 0 && std::abs (trackingClick - clickPosition) <= 2,
+            "in at " + juce::String (clickPosition) + ", out at "
+            + juce::String (trackingClick) + " tracking against "
+            + juce::String (normalClick) + " normally");
+
+    report ("Normal mode still delays by the engine's latency",
+            normalClick - clickPosition > 400,
+            juce::String (normalClick - clickPosition) + " samples of delay");
+
+    // --- correction really is off -------------------------------------------
+    const auto measureCorrection = [&] (bool tracking)
+    {
+        KVL::KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+
+        setParameter (processor, KVL::ParamID::autotuneAmt, 100.0f);
+        setParameter (processor, KVL::ParamID::autotuneSpeed, 0.0f);
+        setParameter (processor, KVL::ParamID::pitchKey, 0.0f);     // C
+        setParameter (processor, KVL::ParamID::pitchScale, 0.0f);   // Major
+        setParameter (processor, KVL::ParamID::lowLatency, tracking ? 1.0f : 0.0f);
+
+        const auto amplitude = juce::Decibels::decibelsToGain (-12.0f);
+
+        // 233.08 Hz is A sharp, which is not in C major, so a working
+        // corrector has to move it and a bypassed one cannot.
+        const auto output = render (processor, sampleRate, 512, (int) (sampleRate * 2.0),
+            [amplitude, rate = sampleRate] (int i)
+            {
+                return amplitude * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                     * 233.082 * (double) i / rate);
+            });
+
+        return measureFrequency (output, (size_t) (sampleRate * 1.2),
+                                 (size_t) (sampleRate * 0.25), sampleRate, 150.0, 400.0);
+    };
+
+    const auto corrected = measureCorrection (false);
+    const auto untouched = measureCorrection (true);
+
+    report ("Tracking mode: pitch correction is off, as it must be",
+            std::abs (untouched - 233.082) < 2.0,
+            "233.1 Hz in, " + juce::String (untouched, 1) + " Hz out tracking against "
+            + juce::String (corrected, 1) + " Hz corrected");
+
+    // --- switching does not click -------------------------------------------
+    {
+        KVL::KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, KVL::ParamID::autotuneAmt, 0.0f);
+
+        auto* parameter = processor.getParameters().getParameter (KVL::ParamID::lowLatency);
+
+        const auto amplitude = juce::Decibels::decibelsToGain (-12.0f);
+        const auto totalSamples = (int) (sampleRate * 2.0);
+        const auto toggleAt = (int) (sampleRate * 1.0);
+
+        const auto output = render (processor, sampleRate, blockSize, totalSamples,
+            [amplitude] (int i)
+            {
+                return amplitude * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                     * 1000.0 * (double) i / sampleRate);
+            },
+            [parameter, toggleAt] (int position)
+            {
+                if (parameter != nullptr && position >= toggleAt)
+                    parameter->setValueNotifyingHost (1.0f);
+            });
+
+        const auto window = (size_t) (sampleRate * 0.05);
+        const auto baseline = highFrequencyPeak (output, (size_t) (sampleRate * 0.4),
+                                                 (size_t) (sampleRate * 0.4) + window, sampleRate);
+        const auto atSwitch = highFrequencyPeak (output, (size_t) toggleAt - window / 2,
+                                                 (size_t) toggleAt + window * 2, sampleRate);
+
+        // Jumping 512 samples forward in time is a discontinuity like any
+        // other; the 20 ms crossfade is what keeps it from being audible.
+        report ("Tracking mode: switching it on does not click",
+                dbOf (atSwitch) < -40.0f,
+                "HF at the switch " + juce::String (dbOf (atSwitch), 1) + " dBFS, steady "
+                + juce::String (dbOf (baseline), 1) + " dBFS");
+    }
+
+    // --- and it costs less, which is the point while tracking ---------------
+    {
+        constexpr auto seconds = 8.0;
+
+        const auto cost = [&] (bool tracking)
+        {
+            KVL::KaliqueVocalLabProcessor processor;
+            setParameter (processor, KVL::ParamID::autotuneAmt, 100.0f);
+            setParameter (processor, KVL::ParamID::lowLatency, tracking ? 1.0f : 0.0f);
+
+            processor.setPlayConfigDetails (2, 2, sampleRate, blockSize);
+            processor.prepareToPlay (sampleRate, blockSize);
+
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            juce::MidiBuffer midi;
+
+            const auto totalBlocks = (int) (sampleRate * seconds / blockSize);
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+
+            for (int block = 0; block < totalBlocks; ++block)
+            {
+                for (int i = 0; i < blockSize; ++i)
+                {
+                    const auto t = (double) (block * blockSize + i) / sampleRate;
+                    const auto value = 0.25f * (float) std::sin (juce::MathConstants<double>::twoPi
+                                                                 * 220.0 * t);
+                    buffer.setSample (0, i, value);
+                    buffer.setSample (1, i, value);
+                }
+
+                processor.processBlock (buffer, midi);
+            }
+
+            const auto elapsed = (juce::Time::getMillisecondCounterHiRes() - start) * 0.001;
+            processor.releaseResources();
+
+            return 100.0 * elapsed / seconds;
+        };
+
+        const auto normal = cost (false);
+        const auto tracking = cost (true);
+
+        std::printf ("%-46s %s  %s\n", "Tracking mode: CPU while recording",
+                     tracking < normal ? "PASS" : "INFO",
+                     (juce::String (tracking, 2) + " % of one core against "
+                      + juce::String (normal, 2) + " % with the engine running").toRawUTF8());
+        ++checksRun;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Interface
 //
 // These drive the real components with synthesised pointer events, so the
@@ -1325,6 +1535,12 @@ int writeScreenshots (const juce::String& directory)
     runFrames (90);
     ok = capture ("liquid-light") && ok;
 
+    setParameter (processor, KVL::ParamID::lowLatency, 1.0f);
+    runFrames (40);
+    ok = capture ("liquid-tracking") && ok;
+    setParameter (processor, KVL::ParamID::lowLatency, 0.0f);
+    runFrames (20);
+
     editor->setDetailsOpen (true);
     runFrames (60);
     ok = capture ("liquid-light-details") && ok;
@@ -1371,6 +1587,7 @@ int main (int argc, char* argv[])
     testExtremeSettings();
     testDynamicEq();
     testSpectrumTap();
+    testLowLatency();
     testInterface();
     testInterfaceDoesNotTouchAudio();
     measureFrameCost ("Frame: state update only", false, false);

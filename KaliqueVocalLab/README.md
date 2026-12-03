@@ -17,7 +17,8 @@ PITCH CORRECTION -> Chorus -> Doubler -> Reverb -> Delay -> Width -> Output
 
 - **Version** 0.7.0
 - **Formats** VST3, Standalone everywhere; AU additionally on macOS
-- **Latency** 512 samples, 10.7 ms at 48 kHz, constant
+- **Latency** 512 samples, 10.7 ms at 48 kHz, constant — or **zero** in
+  tracking mode
 - **Interface** Minimal Liquid by default, Classic Mode a click away — see
   [UI-MIX-BC-v0.7-FINAL.md](UI-MIX-BC-v0.7-FINAL.md)
 - **Build** see [BUILD.md](BUILD.md) — two commands, no manual dependencies
@@ -64,6 +65,45 @@ Programs Ltd. Linking it makes this plug-in a derived work:
 This is the one decision in the project that is not a technical one. It is
 flagged here rather than buried because it has to be made before the plug-in
 leaves your machine.
+
+## Low Latency, for tracking
+
+10.7 ms is what Rubber Band needs to see before it can shift anything, and
+it is also what a singer hears as a slap behind their own voice in the
+headphones. Plug-in delay compensation does not help them: it aligns the
+recorded track with the session, long after the take is over.
+
+The **Low Latency** button in the top bar drops the plug-in to zero. The
+figure beside it is what the plug-in is reporting, so you can see which you
+are in at a glance, and the orb reads `TRACKING` instead of `AUTO 90%`.
+
+It is a trade, not a free win, and the plug-in says so rather than hiding
+it: **pitch correction is off while Low Latency is on.** There is no way to
+shift pitch without a window of audio to shift. Everything else — gate, EQ,
+compression, saturation, exciter, reverb, delay, doubler, limiter — keeps
+running, because none of it adds any latency at all. Pitch *detection* also
+keeps running, since it only looks at samples that have already gone past,
+so the orb still shows the singer what note they are on.
+
+Measured:
+
+| | Normal | Low Latency |
+|---|---|---|
+| Reported latency | 512 samples (10.7 ms) | **0** |
+| Where a click comes out | 513 samples late | **exactly on time** |
+| A 233 Hz note, Amount 100, key C | corrected to 249.7 Hz | 233.2 Hz, untouched |
+| CPU, one instance at 48 kHz / 512 | 17.2 % of a core | **2.2 %** |
+
+That last row is the part worth knowing: Rubber Band is roughly half this
+plug-in's cost, and switching it off takes one instance from 17 % of a core
+to 2 %. Tracking is exactly when you are running the smallest buffer you
+can get away with, so the headroom lands where it is needed.
+
+Switching it crossfades over 20 ms, so it does not click — measured at
+−84.5 dBFS against a −40 dBFS budget. **Set it between takes rather than
+during one**, though: changing reported latency makes the host rebuild its
+delay compensation, and that is its own small interruption. For the same
+reason the parameter is marked non-automatable.
 
 ## The EQ is dynamic
 

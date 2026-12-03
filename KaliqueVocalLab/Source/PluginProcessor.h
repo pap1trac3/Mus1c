@@ -20,7 +20,9 @@ namespace KVL
     processBlock allocates nothing, takes no lock, touches no file and calls
     nothing that can block. Every buffer it uses is sized in prepareToPlay.
 */
-class KaliqueVocalLabProcessor final : public juce::AudioProcessor
+class KaliqueVocalLabProcessor final : public juce::AudioProcessor,
+                                       private juce::AudioProcessorValueTreeState::Listener,
+                                       private juce::AsyncUpdater
 {
 public:
     KaliqueVocalLabProcessor();
@@ -110,6 +112,12 @@ public:
     /** The analyser's window onto the signal just after the EQ. */
     SpectrumTap& getSpectrumTap() noexcept { return spectrumTap; }
 
+    /** True while tracking mode is on: no latency, and no pitch correction. */
+    bool isLowLatency() const;
+
+    /** What the host is being told, in milliseconds. */
+    double getLatencyMilliseconds() const;
+
     juce::UndoManager& getUndoManager() noexcept { return undoManager; }
 
 private:
@@ -117,6 +125,18 @@ private:
 
     void pullParameters();
     static float levelDbOf (const juce::AudioBuffer<float>& buffer);
+
+    /**
+        Tells the host the latency changed, on the message thread.
+
+        setLatencySamples reaches into the host's graph, so it is not
+        something to call from processBlock. The parameter listener only
+        flags it and this does the work.
+    */
+    void parameterChanged (const juce::String& parameterId, float newValue) override;
+    void handleAsyncUpdate() override;
+
+    void updateReportedLatency();
 
     /** Fills an EqSettings from the parameters, before any dynamics. */
     VocalChain::EqSettings staticEqSettings() const;
@@ -183,6 +203,7 @@ private:
         std::atomic<float>* formantShift = nullptr;
         std::atomic<float>* autoGain = nullptr;
         std::atomic<float>* bypass = nullptr;
+        std::atomic<float>* lowLatency = nullptr;
     };
 
     RawParameters raw;

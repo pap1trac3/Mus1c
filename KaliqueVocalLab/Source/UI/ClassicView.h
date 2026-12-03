@@ -68,6 +68,7 @@ private:
     juce::TextButton copyButton { "A>B" };
     juce::TextButton saveButton { "Save" };
     juce::ToggleButton bypassButton { "Bypass" };
+    juce::ToggleButton lowLatencyButton { "Low Lat" };
 
     // --- Tabs ---------------------------------------------------------------
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
@@ -84,7 +85,8 @@ private:
                                                                             scaleAttachment,
                                                                             reverbTypeAttachment;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> bypassAttachment,
-                                                                          autoGainAttachment;
+                                                                          autoGainAttachment,
+                                                                          lowLatencyAttachment;
 
     juce::ComboBox reverbTypeMenu;
     juce::Label reverbTypeLabel { {}, "Type" };

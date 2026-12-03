@@ -43,6 +43,17 @@ LiquidView::LiquidView (KaliqueVocalLabProcessor& p, const Theme& t)
     search.onTextChange = [this] { bubbles.setFilter (search.getText().trim()); };
     addAndMakeVisible (search);
 
+    lowLatencyButton.setClickingTogglesState (true);
+    lowLatencyButton.setTooltip ("Tracking mode: drops the plug-in to zero latency so the singer "
+                                 "hears themselves immediately. Pitch correction is off while it "
+                                 "is on - the engine needs 512 samples to work with. Set it "
+                                 "between takes, not during one: the host has to rebuild its "
+                                 "delay compensation.");
+    addAndMakeVisible (lowLatencyButton);
+
+    lowLatencyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.getParameters(), ParamID::lowLatency, lowLatencyButton);
+
     settingsButton.setTooltip ("Dark mode, Reduce Motion, Classic Mode.");
     settingsButton.onClick = [this] { if (onSettings) onSettings(); };
     addAndMakeVisible (settingsButton);
@@ -368,10 +379,23 @@ void LiquidView::paint (juce::Graphics& g)
         g.drawText ("KALIQUE VOCAL LAB", bar.removeFromLeft (titleWidth),
                     juce::Justification::centredLeft, false);
 
-        g.setColour (theme->accent);
-        g.setFont (Fonts::body (10.0f, true));
-        g.drawText ("v0.7  MINIMAL LIQUID", bar.removeFromLeft (150),
-                    juce::Justification::centredLeft, false);
+        // The version chip is the first thing to go when the window is
+        // narrow: it is the only item up here that nobody needs.
+        if (getWidth() >= 940)
+        {
+            g.setColour (theme->accent);
+            g.setFont (Fonts::body (10.0f, true));
+            g.drawText ("v0.7  MINIMAL LIQUID", bar.removeFromLeft (150),
+                        juce::Justification::centredLeft, false);
+        }
+
+        // What the host is being told, beside the button that changes it.
+        const auto milliseconds = processor.getLatencyMilliseconds();
+
+        g.setColour (milliseconds < 0.05 ? theme->accent : theme->textMuted);
+        g.setFont (Fonts::mono (10.0f));
+        g.drawText (juce::String (milliseconds, 1) + " ms", latencyReadout,
+                    juce::Justification::centredRight, false);
     }
 
     // --- header card --------------------------------------------------------
@@ -542,7 +566,11 @@ void LiquidView::resized()
         auto bar = bounds.removeFromTop (topBarHeight).reduced (20, 11);
         settingsButton.setBounds (bar.removeFromRight (84));
         bar.removeFromRight (8);
-        search.setBounds (bar.removeFromRight (juce::jmin (220, bar.getWidth() / 2)));
+        lowLatencyButton.setBounds (bar.removeFromRight (104));
+        bar.removeFromRight (6);
+        latencyReadout = bar.removeFromRight (52);
+        bar.removeFromRight (8);
+        search.setBounds (bar.removeFromRight (juce::jmin (200, bar.getWidth() / 3)));
     }
 
     bounds.reduce (20, 0);

@@ -352,10 +352,18 @@ void LiquidOrb::paint (juce::Graphics& g)
                 textArea.removeFromTop (textArea.getHeight() * 0.45f),
                 juce::Justification::centred, false);
 
+    // In tracking mode the Amount knob still moves and still saves, it just
+    // is not doing anything yet. Saying so is the difference between a
+    // control that looks broken and one that is waiting.
+    const auto tracking = processor.isLowLatency();
+
     g.setFont (Fonts::body (radius * 0.155f, true));
-    g.setColour (amount > 0.5f ? theme->accent.darker (0.3f) : onOrb.withAlpha (0.45f));
-    g.drawText (amount > 0.5f ? "AUTO " + juce::String (juce::roundToInt (amount)) + "%"
-                              : juce::String ("AUTO OFF"),
+    g.setColour (tracking ? juce::Colour (0xffb26a00)
+                          : (amount > 0.5f ? theme->accent.darker (0.3f)
+                                           : onOrb.withAlpha (0.45f)));
+    g.drawText (tracking ? juce::String ("TRACKING")
+                         : (amount > 0.5f ? "AUTO " + juce::String (juce::roundToInt (amount)) + "%"
+                                          : juce::String ("AUTO OFF")),
                 textArea, juce::Justification::centredTop, false);
 }
 
