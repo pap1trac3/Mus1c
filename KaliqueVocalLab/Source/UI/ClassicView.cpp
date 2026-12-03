@@ -61,6 +61,35 @@ namespace
     };
 
     /**
+        The FX tab: everything the three time effects gained in 0.8.0.
+
+        Grouped by effect rather than by control type, three rows of six,
+        because nobody reaches for "all the feedback controls" - they reach
+        for "the delay".
+    */
+    const KnobSpec fxChorusSpecs[] = {
+        { ParamID::chorusFeedback, "Feedback",  "Feeds the chorus back into itself. Past about 60 % it starts to flange." },
+        { ParamID::chorusSpread,   "Spread",    "How far apart the chorus voices sit in the stereo field. At 0 they are all centred." },
+        { ParamID::chorusLowCut,   "Low Cut",   "Keeps the chorus off the bottom of the voice, where it only adds mud." }
+    };
+
+    const KnobSpec fxDelaySpecs[] = {
+        { ParamID::delayTimeMs,    "Time",      "Delay time when Division is set to Free. Ignored otherwise." },
+        { ParamID::delayTone,      "Tone",      "Tilts the repeats. Left is darker each time round, right keeps the air on them." },
+        { ParamID::delayWobble,    "Wobble",    "Tape flutter on the repeats. A little is warmth, a lot is a broken machine." },
+        { ParamID::delayDrive,     "Drive",     "Saturation inside the feedback loop, so each repeat is dirtier than the last." }
+    };
+
+    const KnobSpec fxReverbSpecs[] = {
+        { ParamID::reverbDamping,  "Damping",   "How fast the top of the tail dies away, relative to what the room type does." },
+        { ParamID::reverbWidth,    "Width",     "How wide the tail sits, relative to what the room type does." },
+        { ParamID::reverbLowCut,   "Low Cut",   "Takes the bottom off the tail so the reverb does not fight the voice." },
+        { ParamID::reverbHighCut,  "High Cut",  "Takes the top off the tail. The quickest way to put a room further away." },
+        { ParamID::reverbMod,      "Mod",       "Detunes the tail slightly as it decays, so it breathes instead of sitting still." },
+        { ParamID::effectDuck,     "Duck",      "How far the reverb and delay step aside while the vocal is actually singing." }
+    };
+
+    /**
         Lays out one row of a fixed-column grid.
 
         Columns, not available width, so the rows of a tab line up with each
@@ -71,7 +100,10 @@ namespace
                     const std::vector<std::unique_ptr<ParameterKnob>>& knobs,
                     int firstKnob, int knobCount,
                     juce::Component* trailingControl = nullptr,
-                    int trailingColumn = -1)
+                    int trailingColumn = -1,
+                    juce::Component* secondControl = nullptr,
+                    int secondColumn = -1,
+                    juce::Component* caption = nullptr)
     {
         if (columns <= 0)
             return;
@@ -79,17 +111,31 @@ namespace
         const auto cellWidth = row.getWidth() / columns;
         auto knobIndex = firstKnob;
 
+        // A caption owns the first cell outright. Two of the FX rows have a
+        // knob called Low Cut and nothing else would say which was the
+        // chorus and which the reverb.
+        if (caption != nullptr)
+        {
+            caption->setBounds (row.removeFromLeft (cellWidth).reduced (6, 0));
+            columns -= 1;
+        }
+
         for (int column = 0; column < columns; ++column)
         {
             auto cell = row.removeFromLeft (column == columns - 1 ? row.getWidth() : cellWidth);
 
-            if (trailingControl != nullptr && column == trailingColumn)
+            auto* placed = (trailingControl != nullptr && column == trailingColumn)
+                               ? trailingControl
+                               : ((secondControl != nullptr && column == secondColumn)
+                                      ? secondControl : nullptr);
+
+            if (placed != nullptr)
             {
                 // A menu or a switch is not a knob: it gets the cell's middle
                 // rather than its full height, so it sits on the knobs' axis.
                 auto inner = cell.reduced (4, 0);
                 inner = inner.withSizeKeepingCentre (inner.getWidth(), 42);
-                trailingControl->setBounds (inner.removeFromBottom (24));
+                placed->setBounds (inner.removeFromBottom (24));
                 continue;
             }
 
@@ -191,6 +237,7 @@ ClassicView::ClassicView (KaliqueVocalLabProcessor& p)
     tabs.addTab ("Main", Palette::background, &mainTab, false);
     tabs.addTab ("Space", Palette::background, &spaceTab, false);
     tabs.addTab ("Dynamics", Palette::background, &dynamicsTab, false);
+    tabs.addTab ("FX", Palette::background, &fxTab, false);
     tabs.setColour (juce::TabbedComponent::backgroundColourId, Palette::background);
     tabs.setColour (juce::TabbedComponent::outlineColourId, juce::Colours::transparentBlack);
     addAndMakeVisible (tabs);
@@ -210,6 +257,59 @@ ClassicView::ClassicView (KaliqueVocalLabProcessor& p)
     build (mainTab, mainKnobs, mainSpecs, std::size (mainSpecs));
     build (spaceTab, spaceKnobs, spaceSpecs, std::size (spaceSpecs));
     build (dynamicsTab, dynamicsKnobs, dynamicsSpecs, std::size (dynamicsSpecs));
+    build (fxTab, fxKnobs, fxChorusSpecs, std::size (fxChorusSpecs));
+    build (fxTab, fxKnobs, fxDelaySpecs, std::size (fxDelaySpecs));
+    build (fxTab, fxKnobs, fxReverbSpecs, std::size (fxReverbSpecs));
+
+    {
+        const char* const menuIds[] = { ParamID::chorusVoices, ParamID::delayDivision,
+                                        ParamID::delayRouting };
+        const char* const menuNames[] = { "Voices", "Division", "Routing" };
+        const char* const menuTips[] = {
+            "How many chorus voices run at once. More is thicker.",
+            "What note the delay repeats on. Free hands it to the Time knob.",
+            "Auto follows Width, which is how it has always behaved. Mono and Ping-Pong override it."
+        };
+        const juce::StringArray menuItems[] = {
+            { "2", "3", "4" },
+            { "1/4", "1/4T", "1/8 dotted", "1/8", "1/8T", "1/16", "Free" },
+            { "Auto", "Mono", "Ping-Pong" }
+        };
+
+        const char* const captions[] = { "CHORUS", "DELAY", "REVERB" };
+
+        for (size_t i = 0; i < fxRowCaptions.size(); ++i)
+        {
+            auto caption = std::make_unique<juce::Label> (juce::String(), captions[i]);
+            caption->setFont (juce::Font { 10.0f }.boldened());
+            caption->setColour (juce::Label::textColourId, Palette::accent);
+            caption->setJustificationType (juce::Justification::centredLeft);
+            fxTab.addAndMakeVisible (caption.get());
+            fxRowCaptions[i] = std::move (caption);
+        }
+
+        for (size_t i = 0; i < fxMenus.size(); ++i)
+        {
+            auto label = std::make_unique<juce::Label> (juce::String(), menuNames[i]);
+            label->setFont (11.0f);
+            label->setColour (juce::Label::textColourId, Palette::textDim);
+            label->setJustificationType (juce::Justification::centred);
+            fxTab.addAndMakeVisible (label.get());
+            fxMenuLabels[i] = std::move (label);
+
+            auto box = std::make_unique<juce::ComboBox>();
+            box->addItemList (menuItems[i], 1);
+            box->setTooltip (menuTips[i]);
+            fxTab.addAndMakeVisible (box.get());
+
+            juce::ignoreUnused (menuTips);
+
+            fxMenuAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+                processor.getParameters(), menuIds[i], *box);
+
+            fxMenus[i] = std::move (box);
+        }
+    }
 
     reverbTypeLabel.setFont (11.0f);
     reverbTypeLabel.setColour (juce::Label::textColourId, Palette::textDim);
@@ -628,5 +728,21 @@ void ClassicView::resized()
     auto dynamicsArea = tabContent;
     layoutRow (dynamicsArea.removeFromTop (dynamicsArea.getHeight() / 2), 5, dynamicsKnobs, 0, 5);
     layoutRow (dynamicsArea, 5, dynamicsKnobs, 5, 4, &autoGainButton, 4);
+
+    // FX: one row per effect, six columns, so a row is a thing rather than
+    // a shelf of unrelated knobs.
+    auto fxArea = tabContent;
+    const auto fxRowHeight = fxArea.getHeight() / 3;
+
+    layoutRow (fxArea.removeFromTop (fxRowHeight), 7, fxKnobs, 0, 3,
+               fxMenus[0].get(), 0, nullptr, -1, fxRowCaptions[0].get());
+    layoutRow (fxArea.removeFromTop (fxRowHeight), 7, fxKnobs, 3, 4,
+               fxMenus[1].get(), 0, fxMenus[2].get(), 1, fxRowCaptions[1].get());
+    layoutRow (fxArea, 7, fxKnobs, 7, 6, nullptr, -1, nullptr, -1, fxRowCaptions[2].get());
+
+    for (size_t i = 0; i < fxMenus.size(); ++i)
+        if (fxMenus[i] != nullptr && fxMenuLabels[i] != nullptr)
+            fxMenuLabels[i]->setBounds (fxMenus[i]->getBounds()
+                                            .withY (fxMenus[i]->getY() - 16).withHeight (15));
 }
 } // namespace KVL

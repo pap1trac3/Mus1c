@@ -45,6 +45,9 @@ public:
     /** Null in Classic Mode. Used by the offline harness and the renderer. */
     LiquidView* getLiquidView() noexcept { return liquidView.get(); }
 
+    /** Null unless Classic Mode is showing. */
+    ClassicView* getClassicView() noexcept { return classicView.get(); }
+
     /** Used by the screenshot mode to exercise both interfaces. */
     void setClassicMode (bool useClassic);
     void setDarkMode (bool useDark);

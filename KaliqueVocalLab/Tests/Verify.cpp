@@ -816,6 +816,407 @@ double measureCpu (const char* label, bool pitchOn, bool dynamicOn = false, bool
 
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
+// Chorus, delay and reverb
+//
+// The defaults of every control added in 0.8.0 reproduce what the effect
+// did before it existed, so the first thing checked is that the delay still
+// lands on a dotted eighth with nothing touched.
+// ---------------------------------------------------------------------------
+namespace fx
+{
+    /** Renders a single click through the delay and returns the echo times. */
+    struct EchoTimes { int left = -1, right = -1; };
+
+    EchoTimes measureEcho (const std::function<void (KVL::KaliqueVocalLabProcessor&)>& configure)
+    {
+        constexpr auto sampleRate = 48000.0;
+        constexpr auto clickAt = 2048;
+
+        KVL::KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+
+        // Tracking mode so the engine's 512 samples do not have to be
+        // subtracted from every figure, and no ducking so the echo is not
+        // pulled down by the click that caused it.
+        setParameter (processor, KVL::ParamID::lowLatency, 1.0f);
+        setParameter (processor, KVL::ParamID::effectDuck, 0.0f);
+        setParameter (processor, KVL::ParamID::delayMix, 100.0f);
+        setParameter (processor, KVL::ParamID::delayFeedback, 0.0f);
+        configure (processor);
+
+        processor.setPlayConfigDetails (2, 2, sampleRate, 512);
+        processor.prepareToPlay (sampleRate, 512);
+
+        juce::AudioBuffer<float> buffer (2, 512);
+        juce::MidiBuffer midi;
+
+        std::vector<float> left, right;
+        const auto total = 48000 * 2;
+
+        for (int position = 0; position < total; position += 512)
+        {
+            buffer.clear();
+
+            for (int i = 0; i < 512; ++i)
+                if (position + i == clickAt)
+                {
+                    buffer.setSample (0, i, 0.8f);
+                    buffer.setSample (1, i, 0.8f);
+                }
+
+            processor.processBlock (buffer, midi);
+
+            for (int i = 0; i < 512; ++i)
+            {
+                left.push_back (buffer.getSample (0, i));
+                right.push_back (buffer.getSample (1, i));
+            }
+        }
+
+        processor.releaseResources();
+
+        // The direct click is at clickAt; the echo is the next peak after
+        // it that clears a tenth of the direct level.
+        const auto findEcho = [clickAt] (const std::vector<float>& samples)
+        {
+            auto best = -1;
+            auto peak = 0.04f;
+
+            for (auto i = (size_t) clickAt + 400; i < samples.size(); ++i)
+            {
+                if (std::abs (samples[i]) > peak)
+                {
+                    peak = std::abs (samples[i]);
+                    best = (int) i - clickAt;
+                }
+            }
+
+            return best;
+        };
+
+        return { findEcho (left), findEcho (right) };
+    }
+
+    /** Peak level of a band, for checking what a filter did. */
+    float bandLevelDb (const std::vector<float>& samples, size_t from, size_t to,
+                       double sampleRate, double centreHz, double q)
+    {
+        juce::IIRFilter filter;
+        filter.setCoefficients (juce::IIRCoefficients::makeBandPass (sampleRate, centreHz, q));
+
+        auto peak = 0.0f;
+
+        for (size_t i = 0; i < samples.size(); ++i)
+        {
+            auto value = samples[i];
+            filter.processSamples (&value, 1);
+
+            if (i >= from && i < juce::jmin (to, samples.size()))
+                peak = juce::jmax (peak, std::abs (value));
+        }
+
+        return dbOf (peak);
+    }
+}
+
+void testDelayFeatures()
+{
+    using namespace KVL;
+
+    // 120 BPM is what the offline render reports, so a beat is 500 ms:
+    // a dotted eighth is 375 ms, a quarter 500, a sixteenth 125.
+    constexpr auto beatSamples = 24000.0;
+
+    const auto defaults = fx::measureEcho ([] (KaliqueVocalLabProcessor&) {});
+
+    report ("Delay: the default is still a dotted eighth",
+            std::abs (defaults.right - (int) (beatSamples * 0.75)) < 160,
+            juce::String (defaults.right) + " samples, expected "
+            + juce::String ((int) (beatSamples * 0.75)));
+
+    const auto quarter = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::delayDivision, 0.0f); });
+
+    const auto sixteenth = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::delayDivision, 5.0f); });
+
+    const auto triplet = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::delayDivision, 4.0f); });
+
+    report ("Delay: divisions land where the grid says",
+            std::abs (quarter.right - (int) beatSamples) < 160
+                && std::abs (sixteenth.right - (int) (beatSamples * 0.25)) < 160
+                && std::abs (triplet.right - (int) (beatSamples / 3.0)) < 160,
+            "1/4 " + juce::String (quarter.right) + ", 1/16 " + juce::String (sixteenth.right)
+            + ", 1/8T " + juce::String (triplet.right) + " samples");
+
+    const auto freeTime = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+    {
+        setParameter (p, ParamID::delayDivision, 6.0f);   // Free
+        setParameter (p, ParamID::delayTimeMs, 200.0f);
+    });
+
+    report ("Delay: Free runs off the millisecond control",
+            std::abs (freeTime.right - 9600) < 160,
+            juce::String (freeTime.right) + " samples, expected 9600 for 200 ms");
+
+    // --- routing ------------------------------------------------------------
+    const auto mono = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::delayRouting, 1.0f); });
+
+    const auto pingPong = fx::measureEcho ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::delayRouting, 2.0f); });
+
+    report ("Delay: Mono puts both sides on the same tap",
+            std::abs (mono.left - mono.right) < 64,
+            "left " + juce::String (mono.left) + ", right " + juce::String (mono.right));
+
+    report ("Delay: Ping-Pong offsets the left side",
+            pingPong.left > 0 && pingPong.right > pingPong.left + 2000,
+            "left " + juce::String (pingPong.left) + ", right "
+            + juce::String (pingPong.right) + " samples");
+
+    // --- tone ---------------------------------------------------------------
+    constexpr auto sampleRate = 48000.0;
+
+    const auto repeatTone = [] (float tone)
+    {
+        KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, ParamID::lowLatency, 1.0f);
+        setParameter (processor, ParamID::effectDuck, 0.0f);
+        setParameter (processor, ParamID::delayMix, 100.0f);
+        setParameter (processor, ParamID::delayFeedback, 0.0f);
+        setParameter (processor, ParamID::delayTone, tone);
+
+        // A burst, then silence: the tail is pure repeat with nothing of
+        // the original left to confuse the measurement.
+        return render (processor, sampleRate, 512, (int) (sampleRate * 1.5),
+            [] (int i)
+            {
+                if (i > 4800)
+                    return 0.0f;
+
+                const auto t = (double) i / sampleRate;
+                return 0.4f * (float) (std::sin (juce::MathConstants<double>::twoPi * 300.0 * t)
+                                       + std::sin (juce::MathConstants<double>::twoPi * 5000.0 * t));
+            });
+    };
+
+    const auto darkRepeat = repeatTone (-100.0f);
+    const auto brightRepeat = repeatTone (100.0f);
+
+    const auto darkTop = fx::bandLevelDb (darkRepeat, 20000, 30000, sampleRate, 5000.0, 4.0);
+    const auto brightTop = fx::bandLevelDb (brightRepeat, 20000, 30000, sampleRate, 5000.0, 4.0);
+
+    report ("Delay: Tone darkens and brightens the repeats",
+            brightTop > darkTop + 6.0f,
+            "5 kHz in the repeat: " + juce::String (darkTop, 1) + " dB dark against "
+            + juce::String (brightTop, 1) + " dB bright");
+}
+
+void testReverbAndChorusFeatures()
+{
+    using namespace KVL;
+
+    constexpr auto sampleRate = 48000.0;
+
+    const auto renderTail = [] (const std::function<void (KaliqueVocalLabProcessor&)>& configure)
+    {
+        KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, ParamID::lowLatency, 1.0f);
+        setParameter (processor, ParamID::effectDuck, 0.0f);
+        setParameter (processor, ParamID::reverbMix, 100.0f);
+        setParameter (processor, ParamID::reverbDecay, 3.0f);
+        configure (processor);
+
+        // Burst then silence, so the window measured is tail only.
+        return render (processor, sampleRate, 512, (int) (sampleRate * 2.0),
+            [] (int i)
+            {
+                if (i > 9600)
+                    return 0.0f;
+
+                const auto t = (double) i / sampleRate;
+                return 0.35f * (float) (std::sin (juce::MathConstants<double>::twoPi * 150.0 * t)
+                                        + std::sin (juce::MathConstants<double>::twoPi * 900.0 * t)
+                                        + std::sin (juce::MathConstants<double>::twoPi * 7000.0 * t));
+            });
+    };
+
+    // --- band limits on the wet ---------------------------------------------
+    const auto openTail = renderTail ([] (KaliqueVocalLabProcessor& p)
+    {
+        setParameter (p, ParamID::reverbLowCut, 20.0f);
+        setParameter (p, ParamID::reverbHighCut, 20000.0f);
+    });
+
+    const auto cutTail = renderTail ([] (KaliqueVocalLabProcessor& p)
+    {
+        setParameter (p, ParamID::reverbLowCut, 800.0f);
+        setParameter (p, ParamID::reverbHighCut, 2500.0f);
+    });
+
+    const auto openLow = fx::bandLevelDb (openTail, 24000, 60000, sampleRate, 150.0, 4.0);
+    const auto cutLow = fx::bandLevelDb (cutTail, 24000, 60000, sampleRate, 150.0, 4.0);
+    const auto openHigh = fx::bandLevelDb (openTail, 24000, 60000, sampleRate, 7000.0, 4.0);
+    const auto cutHigh = fx::bandLevelDb (cutTail, 24000, 60000, sampleRate, 7000.0, 4.0);
+
+    report ("Reverb: the low cut takes the bottom off the tail",
+            openLow > cutLow + 10.0f,
+            "150 Hz in the tail: " + juce::String (openLow, 1) + " dB open against "
+            + juce::String (cutLow, 1) + " dB cut");
+
+    report ("Reverb: the high cut takes the top off the tail",
+            openHigh > cutHigh + 10.0f,
+            "7 kHz in the tail: " + juce::String (openHigh, 1) + " dB open against "
+            + juce::String (cutHigh, 1) + " dB cut");
+
+    // --- damping offset ------------------------------------------------------
+    const auto brightRoom = renderTail ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::reverbDamping, -100.0f); });
+
+    const auto darkRoom = renderTail ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::reverbDamping, 100.0f); });
+
+    const auto brightDecay = fx::bandLevelDb (brightRoom, 48000, 80000, sampleRate, 7000.0, 4.0);
+    const auto darkDecay = fx::bandLevelDb (darkRoom, 48000, 80000, sampleRate, 7000.0, 4.0);
+
+    report ("Reverb: Damping shortens the top of the tail",
+            brightDecay > darkDecay + 4.0f,
+            "7 kHz a second in: " + juce::String (brightDecay, 1) + " dB undamped against "
+            + juce::String (darkDecay, 1) + " dB damped");
+
+    // --- modulation changes the tail, as it must ----------------------------
+    const auto still = renderTail ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::reverbMod, 0.0f); });
+
+    const auto moving = renderTail ([] (KaliqueVocalLabProcessor& p)
+        { setParameter (p, ParamID::reverbMod, 100.0f); });
+
+    auto difference = 0.0f;
+
+    for (size_t i = 48000; i < juce::jmin (still.size(), moving.size()); ++i)
+        difference = juce::jmax (difference, std::abs (still[i] - moving[i]));
+
+    report ("Reverb: Modulation moves the tail",
+            difference > 0.0005f,
+            "largest difference " + juce::String (dbOf (difference), 1) + " dBFS");
+
+    // --- ducking -------------------------------------------------------------
+    //
+    // Measured on the difference between the two renders, not on the output
+    // level. Ducking only touches the wet, and under a loud dry vocal the
+    // wet is a small part of the total: pulling it down by 12 dB moves the
+    // sum by about one. Subtracting the two renders cancels the dry and
+    // leaves exactly the part ducking removed.
+    const auto renderWithDuck = [] (float duck)
+    {
+        KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, ParamID::lowLatency, 1.0f);
+        setParameter (processor, ParamID::reverbMix, 100.0f);
+        setParameter (processor, ParamID::effectDuck, duck);
+
+        return render (processor, sampleRate, 512, (int) (sampleRate * 1.5),
+            [] (int i)
+            {
+                const auto t = (double) i / sampleRate;
+                return 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 400.0 * t);
+            });
+    };
+
+    const auto unducked = renderWithDuck (0.0f);
+    const auto ducked = renderWithDuck (100.0f);
+
+    const auto from = (size_t) (sampleRate * 1.0);
+    const auto length = (size_t) (sampleRate * 0.4);
+
+    std::vector<float> removed;
+    removed.reserve (length);
+
+    for (size_t i = from; i < juce::jmin (from + length, unducked.size(), ducked.size()); ++i)
+        removed.push_back (unducked[i] - ducked[i]);
+
+    const auto unduckedRms = rmsOf (unducked, from, length);
+    const auto duckedRms = rmsOf (ducked, from, length);
+    const auto removedRms = rmsOf (removed, 0, removed.size());
+
+    report ("Effect Duck: ducking pulls the wet down under the vocal",
+            duckedRms < unduckedRms && dbOf (removedRms) > -40.0f,
+            juce::String (dbOf (unduckedRms), 2) + " dBFS unducked, "
+            + juce::String (dbOf (duckedRms), 2) + " dBFS at 100 %, the "
+            + juce::String (dbOf (removedRms), 1) + " dBFS between them being the wet removed");
+
+    // --- chorus voices and spread -------------------------------------------
+    const auto chorusTail = [] (float voices, float spread, float feedback)
+    {
+        KaliqueVocalLabProcessor processor;
+        makeChainTransparent (processor);
+        setParameter (processor, ParamID::lowLatency, 1.0f);
+        setParameter (processor, ParamID::chorusMix, 100.0f);
+        setParameter (processor, ParamID::chorusVoices, voices);
+        setParameter (processor, ParamID::chorusSpread, spread);
+        setParameter (processor, ParamID::chorusFeedback, feedback);
+
+        return render (processor, sampleRate, 512, (int) (sampleRate * 1.0),
+            [] (int i)
+            {
+                const auto t = (double) i / sampleRate;
+                return 0.3f * (float) (std::sin (juce::MathConstants<double>::twoPi * 220.0 * t)
+                                       + 0.5 * std::sin (juce::MathConstants<double>::twoPi * 660.0 * t));
+            });
+    };
+
+    const auto twoVoices = chorusTail (0.0f, 50.0f, 0.0f);
+    const auto fourVoices = chorusTail (2.0f, 50.0f, 0.0f);
+    const auto withFeedback = chorusTail (0.0f, 50.0f, 80.0f);
+
+    auto voiceDifference = 0.0f;
+    auto feedbackDifference = 0.0f;
+
+    for (size_t i = 24000; i < juce::jmin (twoVoices.size(), fourVoices.size()); ++i)
+    {
+        voiceDifference = juce::jmax (voiceDifference, std::abs (twoVoices[i] - fourVoices[i]));
+        feedbackDifference = juce::jmax (feedbackDifference,
+                                         std::abs (twoVoices[i] - withFeedback[i]));
+    }
+
+    report ("Chorus: voices and feedback both change the sound",
+            voiceDifference > 0.001f && feedbackDifference > 0.001f,
+            "four voices differ by " + juce::String (dbOf (voiceDifference), 1)
+            + " dBFS, feedback by " + juce::String (dbOf (feedbackDifference), 1) + " dBFS");
+
+    // --- everything at once stays finite and inside the ceiling -------------
+    {
+        KaliqueVocalLabProcessor processor;
+        processor.loadPresetById ("travis-astro-rage");
+
+        for (const auto* id : { ParamID::chorusFeedback, ParamID::delayWobble,
+                                ParamID::delayDrive, ParamID::reverbMod })
+            setParameter (processor, id, 100.0f);
+
+        setParameter (processor, ParamID::chorusVoices, 2.0f);
+        setParameter (processor, ParamID::reverbDamping, -100.0f);
+        setParameter (processor, ParamID::reverbWidth, 100.0f);
+
+        const auto output = render (processor, sampleRate, 512, (int) (sampleRate * 2.0),
+            [] (int i)
+            {
+                const auto t = (double) i / sampleRate;
+                return 0.5f * (float) std::sin (juce::MathConstants<double>::twoPi * 180.0 * t);
+            });
+
+        const auto peak = dbOf (peakOf (output, (size_t) (sampleRate * 0.5)));
+
+        report ("Every new control at its extreme: finite and inside the ceiling",
+                allFinite (output) && peak <= -0.5f,
+                juce::String (peak, 2) + " dBFS against a -1 dB ceiling");
+    }
+}
+
+// ---------------------------------------------------------------------------
 /**
     Tracking mode.
 
@@ -1545,6 +1946,15 @@ int writeScreenshots (const juce::String& directory)
     runFrames (60);
     ok = capture ("liquid-light-details") && ok;
 
+    if (auto* view = editor->getLiquidView())
+    {
+        view->setDrawerPage (1);
+        runFrames (40);
+        ok = capture ("liquid-fx-page") && ok;
+        view->setDrawerPage (0);
+        runFrames (10);
+    }
+
     editor->setDarkMode (true);
     runFrames (40);
     ok = capture ("liquid-dark-details") && ok;
@@ -1556,6 +1966,13 @@ int writeScreenshots (const juce::String& directory)
     editor->setClassicMode (true);
     runFrames (40);
     ok = capture ("classic") && ok;
+
+    if (auto* view = editor->getClassicView())
+    {
+        view->setTab (3);
+        runFrames (30);
+        ok = capture ("classic-fx") && ok;
+    }
 
     editor->setClassicMode (false);
 
@@ -1587,6 +2004,8 @@ int main (int argc, char* argv[])
     testExtremeSettings();
     testDynamicEq();
     testSpectrumTap();
+    testDelayFeatures();
+    testReverbAndChorusFeatures();
     testLowLatency();
     testInterface();
     testInterfaceDoesNotTouchAudio();

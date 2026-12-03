@@ -2,6 +2,7 @@
 
 #include <juce_dsp/juce_dsp.h>
 
+#include "MultiVoiceChorus.h"
 #include "SpectrumTap.h"
 
 #include <array>
@@ -27,6 +28,16 @@ class VocalChain
 public:
     enum class ReverbType { Hall = 0, Plate, Room, Spring };
 
+    /** Note values the delay can sync to, plus a free-running option. */
+    enum class DelayDivision { Quarter = 0, QuarterTriplet, DottedEighth,
+                               Eighth, EighthTriplet, Sixteenth, Free };
+
+    /** Ping-pong follows Width unless it is told otherwise. */
+    enum class DelayRouting { Auto = 0, Mono, PingPong };
+
+    /** Beats per repeat for a division, or 0 for Free. */
+    static double beatsPerRepeat (DelayDivision) noexcept;
+
     /** One block's worth of settings, copied in before processing. */
     struct Params
     {
@@ -44,10 +55,23 @@ public:
         float saturation = 10.0f;
         float exciterAmount = 0.0f;
         float chorusMix = 0.0f, chorusRateHz = 1.2f, chorusDepth = 30.0f;
+        int   chorusVoices = 2;
+        float chorusFeedback = 0.0f, chorusSpread = 50.0f, chorusLowCutHz = 20.0f;
         float doublingMix = 0.0f, doublingDetuneCents = 9.0f, doublingDelayMs = 12.0f;
         float reverbMix = 15.0f, reverbDecaySec = 1.8f, reverbPreDelayMs = 15.0f;
         ReverbType reverbType = ReverbType::Hall;
+
+        /** Offsets from whatever the chosen type sets, so 0 leaves it alone. */
+        float reverbDamping = 0.0f, reverbWidth = 0.0f;
+        float reverbLowCutHz = 300.0f, reverbHighCutHz = 20000.0f;
+        float reverbModulation = 0.0f;
+
+        /** How far reverb and delay step aside for the dry vocal, in per cent. */
+        float effectDuck = 25.0f;
         float delayMix = 10.0f, delayFeedback = 25.0f;
+        DelayDivision delayDivision = DelayDivision::DottedEighth;
+        DelayRouting  delayRouting = DelayRouting::Auto;
+        float delayTimeMs = 375.0f, delayTone = 0.0f, delayWobble = 0.0f, delayDrive = 0.0f;
         float width = 20.0f;
         float outputGainDb = 0.0f, limiterCeilingDb = -1.0f;
         double bpm = 120.0;
@@ -152,6 +176,7 @@ private:
     void updateDynamicGains (const juce::AudioBuffer<float>& buffer);
 
     void updateReverb();
+    void updateDelayFilters();
     void processGate (juce::AudioBuffer<float>&);
     void processAutoGain (juce::AudioBuffer<float>&);
     void processDeEsser (juce::AudioBuffer<float>&);
@@ -203,7 +228,7 @@ private:
     StereoFilter exciterHighPass;
 
     // --- Stage 11-12 --------------------------------------------------------
-    juce::dsp::Chorus<float> chorus;
+    MultiVoiceChorus chorus;
 
     juce::AudioBuffer<float> doublerBuffer;
     double doublerRead = 0.0;
@@ -215,11 +240,15 @@ private:
     juce::dsp::Reverb reverb;
     juce::AudioBuffer<float> preDelayBuffer;
     int preDelayWrite = 0;
-    StereoFilter reverbLowCut;
+    float reverbModPhase = 0.0f;
+    StereoFilter reverbLowCut, reverbHighCut;
+    float cachedReverbLowCut = -1.0f, cachedReverbHighCut = -1.0f;
 
     juce::dsp::DelayLine<float, juce::dsp::DelayLineInterpolationTypes::Linear> delayLine
         { 96000 };
     StereoFilter delayLowCut, delayHighCut;
+    float cachedDelayTone = -999.0f;
+    float delayWobblePhase = 0.0f;
     float delayFeedbackState[2] { 0.0f, 0.0f };
 
     float duckEnvelope = 0.0f;
@@ -233,6 +262,7 @@ private:
     float cachedHighPass = -1.0f;
     std::array<float, (size_t) numBands> cachedBandGain { 999.0f, 999.0f, 999.0f, 999.0f };
     float cachedReverbDecay = -1.0f;
+    float cachedReverbDamping = -999.0f, cachedReverbWidth = -999.0f;
     int cachedReverbType = -1;
 
     JUCE_LEAK_DETECTOR (VocalChain)

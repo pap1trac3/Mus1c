@@ -1,4 +1,4 @@
-# Kalique Vocal Lab 0.7.1 — test report
+# Kalique Vocal Lab 0.8.0 — test report
 
 Everything below was run on the machine that built the project. Where a check
 could not be run, it says so and says why; nothing is marked PASS on the
@@ -14,7 +14,7 @@ strength of reading the code.
 | JUCE | 7.0.12 |
 | Rubber Band | v3.3.0, single-translation-unit build |
 | Date | 2 December 2026 |
-| Plug-in version | 0.7.1 (preset library still 0.4.0 — its format did not change) |
+| Plug-in version | 0.8.0 (preset library still 0.4.0 — its format did not change) |
 
 ## Section 10 checklist
 
@@ -67,6 +67,41 @@ band acting.
 | Analyser: a frame reaches the display | **PASS** | one window transformed |
 | Analyser: the loudest bin is the tone | **PASS** | 1007.8 Hz for a 1 kHz tone, 23.4 Hz bins |
 | Analyser: magnitude is calibrated | **PASS** | −13.7 dB for a −12 dBFS tone |
+
+### Chorus, delay and reverb (0.8.0)
+
+| Check | Result | Measured |
+|---|---|---|
+| Delay: the default is still a dotted eighth | **PASS** | 18,002 samples against 18,000 exact |
+| Delay: divisions land where the grid says | **PASS** | 1/4 24,002 · 1/16 6,002 · 1/8T 8,002 |
+| Delay: Free runs off the millisecond control | **PASS** | 9,602 samples for 200 ms |
+| Delay: Mono puts both sides on the same tap | **PASS** | left 18,002, right 18,002 |
+| Delay: Ping-Pong offsets the left side | **PASS** | left 12,002, right 18,002 |
+| Delay: Tone darkens and brightens the repeats | **PASS** | 5 kHz at −22.2 dB dark, −7.9 dB bright |
+| Reverb: the low cut takes the bottom off the tail | **PASS** | 150 Hz at −6.5 dB open, −33.5 dB cut |
+| Reverb: the high cut takes the top off the tail | **PASS** | 7 kHz at −16.5 dB open, −34.1 dB cut |
+| Reverb: Damping shortens the top of the tail | **PASS** | 7 kHz a second in: −24.6 dB against −48.6 dB |
+| Reverb: Modulation moves the tail | **PASS** | largest difference −16.7 dBFS |
+| Effect Duck pulls the wet down under the vocal | **PASS** | the removed wet measures −23.1 dBFS |
+| Chorus: voices and feedback both change the sound | **PASS** | −6.0 dBFS and −6.5 dBFS of difference |
+| Every new control at its extreme: finite, inside the ceiling | **PASS** | −7.20 dBFS against −1 dB |
+
+The delay timings are the ones worth reading twice. A single click through an
+otherwise transparent chain, tracking mode on so the engine's 512 samples do
+not have to be subtracted, ducking off so the echo is not pulled down by the
+click that caused it — and every division lands within two samples of where
+the grid says it should, that two being the delay line's interpolation.
+
+The ducking check measures the **difference** between two renders rather than
+the output level. Ducking only touches the wet, and under a loud dry vocal
+the wet is a small part of the total: pulling it down 12 dB moves the sum by
+about one. An earlier version of the test asserted on the sum and failed a
+working feature. Subtracting the two renders cancels the dry and leaves
+exactly the part ducking removed.
+
+Three of these — Damping, Width and Duck — are offsets or defaults chosen so
+that leaving them alone reproduces the old behaviour exactly, which is what
+keeps the 36 presets intact. The chorus is the exception: see below.
 
 ### Low Latency / tracking mode (0.7.1)
 
@@ -129,7 +164,19 @@ changed. The view marks the header and the voice pill dirty each frame and
 the whole window only twelve times a second, which is when the background
 blobs have moved somewhere worth seeing.
 
-**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 52 / 52.
+**Totals:** `Tests/test_presets.py` 17 / 17. `KaliqueVocalLabVerify` 65 / 65.
+
+### One thing that is not backwards compatible
+
+The chorus engine was replaced. `juce::dsp::Chorus` is a single modulated
+tap with no voice count and no stereo placement, and neither could be added
+from outside it. Presets with chorus up will sound a little fuller than they
+did in 0.7.1. Their stored values are untouched and `presets.json` is
+unchanged — what changed is the thing those values drive.
+
+This is stated rather than buried because every other change in 0.5.0,
+0.7.0 and 0.8.0 was built specifically so the presets would sound identical,
+and this one could not be.
 
 ## The two results that are not a plain pass
 

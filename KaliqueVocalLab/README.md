@@ -7,7 +7,8 @@ that are wrong for your voice.
 
 36 presets, 32 parameters, 16 stages, real pitch correction, a four-band EQ
 you can drag — with each band able to follow the signal instead of sitting at
-a fixed gain — and an interface built around one chrome orb.
+a fixed gain — a tempo-synced delay, a multi-voice chorus, a modulated reverb,
+and an interface built around one chrome orb.
 
 ```
 Gate -> Auto Gain -> Input -> High Pass -> De-Esser -> 4-band EQ ->
@@ -104,6 +105,67 @@ Switching it crossfades over 20 ms, so it does not click — measured at
 during one**, though: changing reported latency makes the host rebuild its
 delay compensation, and that is its own small interruption. For the same
 reason the parameter is marked non-automatable.
+
+## Chorus, delay and reverb in detail
+
+The three time effects each had a mix knob and a couple of settings. They now
+have the controls you would reach for on a vocal. **Every one of them defaults
+to exactly what the effect did before, so all 36 factory presets are
+unchanged**, and like the dynamic EQ they are not preset parameters —
+`presets.json` is untouched.
+
+In Minimal Liquid they live on the Details drawer's second page; in Classic
+Mode they are the **FX** tab.
+
+### Chorus
+
+`juce::dsp::Chorus` is one modulated tap with no way to add voices or place
+them, so it was replaced with a chorus that has both. Voices are taps on one
+delay line with their LFO phase offset by an equal share of a cycle, so they
+never line up and the result is a steady thickness rather than a pulse.
+
+| | |
+|---|---|
+| **Voices** | 2, 3 or 4. More is thicker. |
+| **Feedback** | 0–95 %. Past about 60 % it starts to flange. |
+| **Spread** | How far apart the voices sit. At 0 they are all centred and it sums to mono cleanly. |
+| **Low Cut** | Keeps the chorus off the bottom of the voice. The filter is on the wet only, so it thickens without thinning. |
+
+**This one does change how presets sound.** It is a different engine, and
+presets with chorus up — Astro Rage at 20 %, among others — will be a little
+fuller than they were. Their stored values are untouched; the thing those
+values drive is better.
+
+### Delay
+
+| | |
+|---|---|
+| **Division** | 1/4, 1/4T, 1/8 dotted, 1/8, 1/8T, 1/16, or Free. Was fixed at a dotted eighth, which is still the default. |
+| **Time** | 10–2000 ms, used when Division is Free. |
+| **Routing** | Auto, Mono or Ping-Pong. Auto follows Width, which is how it always behaved. |
+| **Tone** | One knob tilts both band limits in opposite directions. Left is a telephone in the next room, right keeps the air on the repeats. |
+| **Wobble** | Tape flutter, from two slow sines well off each other's harmonics so it never settles into a pitch of its own. |
+| **Drive** | Saturation **inside** the feedback loop, so each pass is dirtier than the last rather than the delay being distorted once on the way in. |
+
+Verified against the grid at 120 BPM: a dotted eighth lands at 18,002 samples
+where 18,000 is exact, a quarter at 24,002, a sixteenth at 6,002, an eighth
+triplet at 8,002, and Free at 200 ms lands at 9,602.
+
+### Reverb
+
+| | |
+|---|---|
+| **Damping** | −100…+100, an **offset** from what the room type chose, so a plate stays brighter than a hall at the same setting. |
+| **Width** | Same, for the tail's stereo spread. |
+| **Low Cut** | 20–1000 Hz on the wet. Was fixed at 300. |
+| **High Cut** | 2–20 kHz. The quickest way to push a room further away. |
+| **Mod** | Detunes the reverb's input a fraction of a millisecond back and forth, so each reflection lands slightly against the last and the tail breathes instead of sitting still. |
+
+### Shared
+
+**Duck** sets how far reverb and delay step aside while the vocal is actually
+singing. It was fixed at 3 dB; the default of 25 % is that same 3 dB, and the
+range runs to 12.
 
 ## The EQ is dynamic
 

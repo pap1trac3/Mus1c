@@ -193,6 +193,26 @@ private:
         std::atomic<float>* parallelCompMix = nullptr;
         std::atomic<float>* limiterCeiling = nullptr;
 
+        std::atomic<float>* chorusVoices = nullptr;
+        std::atomic<float>* chorusFeedback = nullptr;
+        std::atomic<float>* chorusSpread = nullptr;
+        std::atomic<float>* chorusLowCut = nullptr;
+
+        std::atomic<float>* delayDivision = nullptr;
+        std::atomic<float>* delayTimeMs = nullptr;
+        std::atomic<float>* delayRouting = nullptr;
+        std::atomic<float>* delayTone = nullptr;
+        std::atomic<float>* delayWobble = nullptr;
+        std::atomic<float>* delayDrive = nullptr;
+
+        std::atomic<float>* reverbDamping = nullptr;
+        std::atomic<float>* reverbWidth = nullptr;
+        std::atomic<float>* reverbLowCut = nullptr;
+        std::atomic<float>* reverbHighCut = nullptr;
+        std::atomic<float>* reverbMod = nullptr;
+
+        std::atomic<float>* effectDuck = nullptr;
+
         std::atomic<float>* dynLow = nullptr;
         std::atomic<float>* dynLowMid = nullptr;
         std::atomic<float>* dynPresence = nullptr;

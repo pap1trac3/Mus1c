@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(KaliqueVocalLab VERSION 0.7.1 LANGUAGES C CXX)
+project(KaliqueVocalLab VERSION 0.8.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -140,6 +140,7 @@ target_sources(KaliqueVocalLab PRIVATE
     Source/Presets.cpp
     Source/PitchCorrector.cpp
     Source/VocalChain.cpp
+    Source/MultiVoiceChorus.cpp
     Source/UI/Theme.cpp
     Source/UI/ClassicView.cpp
     Source/UI/LiquidView.cpp

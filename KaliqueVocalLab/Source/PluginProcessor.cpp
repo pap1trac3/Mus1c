@@ -160,6 +160,68 @@ juce::AudioProcessorValueTreeState::ParameterLayout KaliqueVocalLabProcessor::cr
                 })));
     }
 
+    // --- Chorus, delay and reverb in detail ---------------------------------
+    //
+    // Every default here is what the effect already did, so the factory
+    // presets are untouched: 0 % feedback, a dotted eighth that follows
+    // Width for its routing, a flat delay tone, no wobble or drive, no
+    // reverb offsets, a 300 Hz wet low cut and the 3 dB duck the chain has
+    // always used.
+    struct Continuous { const char* id; const char* name; float min, max, def;
+                        const char* suffix; int decimals; };
+
+    const Continuous continuous[] = {
+        { ParamID::chorusFeedback, "Chorus Feedback", 0.0f,    95.0f,     0.0f, " %",  0 },
+        { ParamID::chorusSpread,   "Chorus Spread",   0.0f,   100.0f,    50.0f, " %",  0 },
+        { ParamID::chorusLowCut,   "Chorus Low Cut", 20.0f,   800.0f,    20.0f, " Hz", 0 },
+        { ParamID::delayTimeMs,    "Delay Time",     10.0f,  2000.0f,   375.0f, " ms", 0 },
+        { ParamID::delayTone,      "Delay Tone",   -100.0f,   100.0f,     0.0f, "",    0 },
+        { ParamID::delayWobble,    "Delay Wobble",    0.0f,   100.0f,     0.0f, " %",  0 },
+        { ParamID::delayDrive,     "Delay Drive",     0.0f,   100.0f,     0.0f, " %",  0 },
+        { ParamID::reverbDamping,  "Reverb Damping",-100.0f,   100.0f,    0.0f, "",    0 },
+        { ParamID::reverbWidth,    "Reverb Width",  -100.0f,   100.0f,    0.0f, "",    0 },
+        { ParamID::reverbLowCut,   "Reverb Low Cut", 20.0f,  1000.0f,   300.0f, " Hz", 0 },
+        { ParamID::reverbHighCut,  "Reverb High Cut", 2000.0f, 20000.0f, 20000.0f, " Hz", 0 },
+        { ParamID::reverbMod,      "Reverb Mod",      0.0f,   100.0f,     0.0f, " %",  0 },
+        { ParamID::effectDuck,     "Effect Duck",     0.0f,   100.0f,    25.0f, " %",  0 }
+    };
+
+    for (const auto& entry : continuous)
+    {
+        juce::NormalisableRange<float> range { entry.min, entry.max };
+
+        // The frequency controls get a skew, or every useful setting on a
+        // 2 kHz to 20 kHz high cut sits in the first fifth of the travel.
+        if (juce::String (entry.suffix).contains ("Hz"))
+            range.setSkewForCentre (entry.min + (entry.max - entry.min) * 0.25f);
+
+        const auto suffix = juce::String (entry.suffix);
+        const auto decimals = entry.decimals;
+
+        layout.add (std::make_unique<juce::AudioParameterFloat> (
+            juce::ParameterID { entry.id, 1 }, entry.name, range, entry.def,
+            juce::AudioParameterFloatAttributes()
+                .withLabel (suffix.trim())
+                .withStringFromValueFunction ([decimals, suffix] (float value, int)
+                {
+                    return (decimals > 0 ? juce::String (value, decimals)
+                                         : juce::String (juce::roundToInt (value)))
+                           + suffix;
+                })));
+    }
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { ParamID::chorusVoices, 1 }, "Chorus Voices",
+        juce::StringArray { "2", "3", "4" }, 0));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { ParamID::delayDivision, 1 }, "Delay Division",
+        juce::StringArray { "1/4", "1/4T", "1/8 dotted", "1/8", "1/8T", "1/16", "Free" }, 2));
+
+    layout.add (std::make_unique<juce::AudioParameterChoice> (
+        juce::ParameterID { ParamID::delayRouting, 1 }, "Delay Routing",
+        juce::StringArray { "Auto", "Mono", "Ping-Pong" }, 0));
+
     // --- Dynamic EQ ---------------------------------------------------------
     //
     // Not preset parameters: see the note in ParameterIDs.h. They default to
@@ -258,6 +320,23 @@ KaliqueVocalLabProcessor::KaliqueVocalLabProcessor()
     raw.exciterAmount    = parameters.getRawParameterValue (ParamID::exciterAmount);
     raw.parallelCompMix  = parameters.getRawParameterValue (ParamID::parallelCompMix);
     raw.limiterCeiling   = parameters.getRawParameterValue (ParamID::limiterCeiling);
+    raw.chorusVoices     = parameters.getRawParameterValue (ParamID::chorusVoices);
+    raw.chorusFeedback   = parameters.getRawParameterValue (ParamID::chorusFeedback);
+    raw.chorusSpread     = parameters.getRawParameterValue (ParamID::chorusSpread);
+    raw.chorusLowCut     = parameters.getRawParameterValue (ParamID::chorusLowCut);
+    raw.delayDivision    = parameters.getRawParameterValue (ParamID::delayDivision);
+    raw.delayTimeMs      = parameters.getRawParameterValue (ParamID::delayTimeMs);
+    raw.delayRouting     = parameters.getRawParameterValue (ParamID::delayRouting);
+    raw.delayTone        = parameters.getRawParameterValue (ParamID::delayTone);
+    raw.delayWobble      = parameters.getRawParameterValue (ParamID::delayWobble);
+    raw.delayDrive       = parameters.getRawParameterValue (ParamID::delayDrive);
+    raw.reverbDamping    = parameters.getRawParameterValue (ParamID::reverbDamping);
+    raw.reverbWidth      = parameters.getRawParameterValue (ParamID::reverbWidth);
+    raw.reverbLowCut     = parameters.getRawParameterValue (ParamID::reverbLowCut);
+    raw.reverbHighCut    = parameters.getRawParameterValue (ParamID::reverbHighCut);
+    raw.reverbMod        = parameters.getRawParameterValue (ParamID::reverbMod);
+    raw.effectDuck       = parameters.getRawParameterValue (ParamID::effectDuck);
+
     raw.dynLow           = parameters.getRawParameterValue (ParamID::dynLow);
     raw.dynLowMid        = parameters.getRawParameterValue (ParamID::dynLowMid);
     raw.dynPresence      = parameters.getRawParameterValue (ParamID::dynPresence);
@@ -401,6 +480,10 @@ void KaliqueVocalLabProcessor::pullParameters()
     p.chorusMix           = *raw.chorusMix;
     p.chorusRateHz        = *raw.chorusRateHz;
     p.chorusDepth         = *raw.chorusDepth;
+    p.chorusVoices        = 2 + juce::jlimit (0, 2, (int) *raw.chorusVoices);
+    p.chorusFeedback      = *raw.chorusFeedback;
+    p.chorusSpread        = *raw.chorusSpread;
+    p.chorusLowCutHz      = *raw.chorusLowCut;
     p.doublingMix         = *raw.doublingMix;
     p.doublingDetuneCents = *raw.doublingDetune;
     p.doublingDelayMs     = *raw.doublingDelayMs;
@@ -408,8 +491,20 @@ void KaliqueVocalLabProcessor::pullParameters()
     p.reverbDecaySec      = *raw.reverbDecay;
     p.reverbPreDelayMs    = *raw.reverbPreDelayMs;
     p.reverbType          = (VocalChain::ReverbType) juce::jlimit (0, 3, (int) *raw.reverbType);
+    p.reverbDamping       = *raw.reverbDamping;
+    p.reverbWidth         = *raw.reverbWidth;
+    p.reverbLowCutHz      = *raw.reverbLowCut;
+    p.reverbHighCutHz     = *raw.reverbHighCut;
+    p.reverbModulation    = *raw.reverbMod;
+    p.effectDuck          = *raw.effectDuck;
     p.delayMix            = *raw.delayMix;
     p.delayFeedback       = *raw.delayFeedback;
+    p.delayDivision       = (VocalChain::DelayDivision) juce::jlimit (0, 6, (int) *raw.delayDivision);
+    p.delayRouting        = (VocalChain::DelayRouting) juce::jlimit (0, 2, (int) *raw.delayRouting);
+    p.delayTimeMs         = *raw.delayTimeMs;
+    p.delayTone           = *raw.delayTone;
+    p.delayWobble         = *raw.delayWobble;
+    p.delayDrive          = *raw.delayDrive;
     p.width               = *raw.width;
     p.outputGainDb        = *raw.outputGain;
     p.limiterCeilingDb    = *raw.limiterCeiling;

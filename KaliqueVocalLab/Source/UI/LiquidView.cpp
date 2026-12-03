@@ -11,7 +11,7 @@ namespace
     constexpr int headerHeight = 86;
     constexpr int bubbleHeight = 126;
     constexpr int voiceHeight = 74;
-    constexpr int drawerHeight = 268;
+    constexpr int drawerHeight = 290;
     constexpr int mainOrbSize = 180;
     constexpr int smallOrbSize = 72;      // 56 for the orb plus its caption
 
@@ -109,6 +109,16 @@ LiquidView::LiquidView (KaliqueVocalLabProcessor& p, const Theme& t)
     }
 
     buildDetails();
+    buildEffects();
+
+    dynamicsPageButton.setClickingTogglesState (true);
+    dynamicsPageButton.setToggleState (true, juce::dontSendNotification);
+    dynamicsPageButton.onClick = [this] { setDrawerPage (0); };
+    addChildComponent (dynamicsPageButton);
+
+    effectsPageButton.setClickingTogglesState (true);
+    effectsPageButton.onClick = [this] { setDrawerPage (1); };
+    addChildComponent (effectsPageButton);
 
     addChildComponent (eqCurve);
 
@@ -150,6 +160,72 @@ void LiquidView::buildDetails()
     }
 }
 
+void LiquidView::buildEffects()
+{
+    struct Spec { const char* id; const char* label; const char* tooltip; };
+
+    const Spec specs[] = {
+        { ParamID::chorusFeedback,  "Ch Fdbk",  "Feeds the chorus back into itself. Past about 60 % it starts to flange." },
+        { ParamID::chorusSpread,    "Ch Spread","How far apart the chorus voices sit. At 0 they are all centred." },
+        { ParamID::chorusLowCut,    "Ch LoCut", "Keeps the chorus off the bottom of the voice, where it only adds mud." },
+        { ParamID::delayTimeMs,     "Dly Time", "Delay time when Division is Free. Ignored otherwise." },
+        { ParamID::delayTone,       "Dly Tone", "Tilts the repeats: left darker each time round, right keeps the air." },
+        { ParamID::delayWobble,     "Dly Wob",  "Tape flutter on the repeats." },
+        { ParamID::delayDrive,      "Dly Drive","Saturation inside the feedback loop, so repeats degrade." },
+        { ParamID::reverbDamping,   "Rv Damp",  "How fast the top of the tail dies, relative to the room type." },
+        { ParamID::reverbWidth,     "Rv Width", "How wide the tail sits, relative to the room type." },
+        { ParamID::reverbLowCut,    "Rv LoCut", "Takes the bottom off the tail." },
+        { ParamID::reverbHighCut,   "Rv HiCut", "Takes the top off the tail. The quickest way to push a room back." },
+        { ParamID::reverbMod,       "Rv Mod",   "Detunes the tail as it decays, so it breathes." },
+        { ParamID::effectDuck,      "Duck",     "How far reverb and delay step aside while the vocal is singing." }
+    };
+
+    for (const auto& spec : specs)
+    {
+        auto slider = std::make_unique<MinimalSlider> (processor.getParameters(), spec.id,
+                                                       spec.label, spec.tooltip, *theme);
+        addChildComponent (slider.get());
+        effectSliders.push_back (std::move (slider));
+    }
+
+    const char* const menuIds[] = { ParamID::chorusVoices, ParamID::delayDivision,
+                                    ParamID::delayRouting };
+    const char* const menuNames[] = { "Ch Voices", "Dly Div", "Dly Route" };
+    const juce::StringArray menuItems[] = {
+        { "2", "3", "4" },
+        { "1/4", "1/4T", "1/8 dotted", "1/8", "1/8T", "1/16", "Free" },
+        { "Auto", "Mono", "Ping-Pong" }
+    };
+
+    for (size_t i = 0; i < effectMenus.size(); ++i)
+    {
+        auto label = std::make_unique<juce::Label> (juce::String(), menuNames[i]);
+        label->setFont (Fonts::body (11.0f));
+        label->setJustificationType (juce::Justification::centredLeft);
+        addChildComponent (label.get());
+        effectMenuLabels[i] = std::move (label);
+
+        auto box = std::make_unique<juce::ComboBox>();
+        box->addItemList (menuItems[i], 1);
+        addChildComponent (box.get());
+
+        effectMenuAttachments[i] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+            processor.getParameters(), menuIds[i], *box);
+
+        effectMenus[i] = std::move (box);
+    }
+}
+
+void LiquidView::setDrawerPage (int page)
+{
+    drawerPage = juce::jlimit (0, 1, page);
+
+    dynamicsPageButton.setToggleState (drawerPage == 0, juce::dontSendNotification);
+    effectsPageButton.setToggleState (drawerPage == 1, juce::dontSendNotification);
+
+    setDetailsOpen (detailsOpen);
+}
+
 void LiquidView::setTheme (const Theme& t)
 {
     theme = &t;
@@ -167,6 +243,13 @@ void LiquidView::setTheme (const Theme& t)
 
     for (auto& slider : detailSliders)
         slider->setTheme (t);
+
+    for (auto& slider : effectSliders)
+        slider->setTheme (t);
+
+    for (auto& label : effectMenuLabels)
+        if (label != nullptr)
+            label->setColour (juce::Label::textColourId, t.textMuted);
 
     eqCurve.setTheme (&t);
 
@@ -198,8 +281,22 @@ void LiquidView::setDetailsOpen (bool shouldBeOpen)
     // spectrum, because nothing had ever switched the tap on.
     processor.getSpectrumTap().setActive (detailsOpen);
 
+    dynamicsPageButton.setVisible (detailsOpen);
+    effectsPageButton.setVisible (detailsOpen);
+
     for (auto& slider : detailSliders)
-        slider->setVisible (detailsOpen);
+        slider->setVisible (detailsOpen && drawerPage == 0);
+
+    for (auto& slider : effectSliders)
+        slider->setVisible (detailsOpen && drawerPage == 1);
+
+    for (auto& box : effectMenus)
+        if (box != nullptr)
+            box->setVisible (detailsOpen && drawerPage == 1);
+
+    for (auto& label : effectMenuLabels)
+        if (label != nullptr)
+            label->setVisible (detailsOpen && drawerPage == 1);
 
     // Opened and closed outright rather than slid: the window has to change
     // size to make room, and animating that would mean asking the host to
@@ -604,19 +701,70 @@ void LiquidView::resized()
     {
         auto inner = drawerArea.reduced (18, 14);
 
-        eqCurve.setBounds (inner.removeFromTop (juce::jmin (118, inner.getHeight() / 2)));
-        inner.removeFromTop (10);
+        eqCurve.setBounds (inner.removeFromTop (juce::jmin (104, inner.getHeight() / 2)));
+        inner.removeFromTop (6);
 
-        // Two columns of four: eight thin sliders read faster as two short
-        // columns than as one long one.
-        const auto rowHeight = juce::jmax (18, inner.getHeight() / 4);
-        auto left = inner.removeFromLeft (inner.getWidth() / 2 - 10);
-        auto right = inner.removeFromRight (left.getWidth());
+        auto pageRow = inner.removeFromTop (22);
+        dynamicsPageButton.setBounds (pageRow.removeFromLeft (92));
+        pageRow.removeFromLeft (6);
+        effectsPageButton.setBounds (pageRow.removeFromLeft (168));
+        inner.removeFromTop (6);
 
-        for (size_t i = 0; i < detailSliders.size(); ++i)
+        if (drawerPage == 0)
         {
-            auto& column = i < 4 ? left : right;
-            detailSliders[i]->setBounds (column.removeFromTop (rowHeight).reduced (0, 2));
+            // Two columns of four: eight thin sliders read faster as two
+            // short columns than as one long one.
+            const auto rowHeight = juce::jmax (16, inner.getHeight() / 4);
+            auto left = inner.removeFromLeft (inner.getWidth() / 2 - 10);
+            auto right = inner.removeFromRight (left.getWidth());
+
+            for (size_t i = 0; i < detailSliders.size(); ++i)
+            {
+                auto& column = i < 4 ? left : right;
+                detailSliders[i]->setBounds (column.removeFromTop (rowHeight).reduced (0, 2));
+            }
+        }
+        else
+        {
+            // Three columns, one per effect, so a column is a thing.
+            const auto columnWidth = inner.getWidth() / 3;
+            auto chorusColumn = inner.removeFromLeft (columnWidth).reduced (0, 0);
+            inner.removeFromLeft (10);
+            auto delayColumn = inner.removeFromLeft (columnWidth - 10).reduced (0, 0);
+            inner.removeFromLeft (10);
+            auto reverbColumn = inner;
+
+            const auto rowHeight = juce::jmax (15, inner.getHeight() / 6);
+
+            const auto place = [rowHeight] (juce::Rectangle<int>& column, juce::Component* c)
+            {
+                if (c != nullptr)
+                    c->setBounds (column.removeFromTop (rowHeight).reduced (0, 1));
+            };
+
+            const auto placeMenu = [rowHeight] (juce::Rectangle<int>& column,
+                                                juce::Component* label, juce::Component* box)
+            {
+                auto row = column.removeFromTop (rowHeight).reduced (0, 1);
+
+                if (label != nullptr)
+                    label->setBounds (row.removeFromLeft (72));
+
+                if (box != nullptr)
+                    box->setBounds (row);
+            };
+
+            placeMenu (chorusColumn, effectMenuLabels[0].get(), effectMenus[0].get());
+            for (int i = 0; i < 3; ++i)
+                place (chorusColumn, effectSliders[(size_t) i].get());
+
+            placeMenu (delayColumn, effectMenuLabels[1].get(), effectMenus[1].get());
+            placeMenu (delayColumn, effectMenuLabels[2].get(), effectMenus[2].get());
+            for (int i = 3; i < 7; ++i)
+                place (delayColumn, effectSliders[(size_t) i].get());
+
+            for (int i = 7; i < 13; ++i)
+                place (reverbColumn, effectSliders[(size_t) i].get());
         }
     }
 

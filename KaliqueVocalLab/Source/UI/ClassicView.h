@@ -33,6 +33,9 @@ public:
     explicit ClassicView (KaliqueVocalLabProcessor&);
     ~ClassicView() override;
 
+    /** 0 Main, 1 Space, 2 Dynamics, 3 FX. For the offline renderer. */
+    void setTab (int index) { tabs.setCurrentTabIndex (juce::jlimit (0, 3, index)); }
+
     void paint (juce::Graphics&) override;
     void resized() override;
 
@@ -72,9 +75,16 @@ private:
 
     // --- Tabs ---------------------------------------------------------------
     juce::TabbedComponent tabs { juce::TabbedButtonBar::TabsAtTop };
-    juce::Component mainTab, spaceTab, dynamicsTab;
+    juce::Component mainTab, spaceTab, dynamicsTab, fxTab;
 
-    std::vector<std::unique_ptr<ParameterKnob>> mainKnobs, spaceKnobs, dynamicsKnobs;
+    std::vector<std::unique_ptr<ParameterKnob>> mainKnobs, spaceKnobs, dynamicsKnobs, fxKnobs;
+
+    /** The three list controls on the FX tab, with their captions. */
+    std::array<std::unique_ptr<juce::ComboBox>, 3> fxMenus;
+    std::array<std::unique_ptr<juce::Label>, 3> fxMenuLabels;
+    std::array<std::unique_ptr<juce::Label>, 3> fxRowCaptions;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 3>
+        fxMenuAttachments;
 
     SectionPanel pitchPanel { "Pitch" };
     PitchReadout pitchReadout;

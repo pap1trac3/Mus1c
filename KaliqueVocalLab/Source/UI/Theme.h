@@ -80,6 +80,11 @@ public:
                                bool highlighted, bool down) override;
     void drawButtonText (juce::Graphics&, juce::TextButton&,
                          bool highlighted, bool down) override;
+    void drawComboBox (juce::Graphics&, int width, int height, bool isButtonDown,
+                       int buttonX, int buttonY, int buttonW, int buttonH,
+                       juce::ComboBox&) override;
+    void positionComboBoxText (juce::ComboBox&, juce::Label&) override;
+    juce::Font getComboBoxFont (juce::ComboBox&) override;
     void drawPopupMenuBackground (juce::Graphics&, int width, int height) override;
     juce::Font getPopupMenuFont() override;
     juce::Font getLabelFont (juce::Label&) override;

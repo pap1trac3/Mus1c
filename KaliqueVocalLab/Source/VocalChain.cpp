@@ -13,7 +13,6 @@ namespace
     constexpr float delayLowCutHz = 400.0f;
     constexpr float delayHighCutHz = 6000.0f;
     constexpr float maxDelayFeedback = 0.5f;       // hard cap, whatever the knob says
-    constexpr float duckDepth = 0.708f;            // about 3 dB
     constexpr float autoGainTargetDb = -12.0f;
 
     // --- Dynamic EQ ---------------------------------------------------------
@@ -67,6 +66,22 @@ namespace
             default:                   return Coefficients::makeBandPass (sampleRate, hz, 1.0f);
         }
     }
+}
+
+double VocalChain::beatsPerRepeat (DelayDivision division) noexcept
+{
+    switch (division)
+    {
+        case DelayDivision::Quarter:        return 1.0;
+        case DelayDivision::QuarterTriplet: return 2.0 / 3.0;
+        case DelayDivision::DottedEighth:   return 0.75;
+        case DelayDivision::Eighth:         return 0.5;
+        case DelayDivision::EighthTriplet:  return 1.0 / 3.0;
+        case DelayDivision::Sixteenth:      return 0.25;
+        case DelayDivision::Free:           return 0.0;
+    }
+
+    return 0.75;
 }
 
 float VocalChain::bandFrequency (int band) noexcept
@@ -126,6 +141,7 @@ void VocalChain::prepare (const juce::dsp::ProcessSpec& spec)
     airShelf.prepare (spec);
     exciterHighPass.prepare (spec);
     reverbLowCut.prepare (spec);
+    reverbHighCut.prepare (spec);
     delayLowCut.prepare (spec);
     delayHighCut.prepare (spec);
 
@@ -151,8 +167,6 @@ void VocalChain::prepare (const juce::dsp::ProcessSpec& spec)
     parallelCompressor.setRelease (100.0f);
 
     chorus.prepare (spec);
-    chorus.setCentreDelay (7.0f);
-    chorus.setFeedback (0.0f);
 
     reverb.prepare (spec);
 
@@ -174,8 +188,12 @@ void VocalChain::prepare (const juce::dsp::ProcessSpec& spec)
     scratchC.setSize (juce::jmax (2, numChannels), maxBlock, false, true, false);
 
     cachedReverbDecay = -1.0f;
+    cachedReverbDamping = cachedReverbWidth = -999.0f;
+    cachedReverbLowCut = cachedReverbHighCut = -1.0f;
     cachedReverbType = -1;
+    cachedDelayTone = -999.0f;
     updateFilters (true);
+    updateDelayFilters();
 
     reset();
 }
@@ -213,6 +231,9 @@ void VocalChain::reset()
     delayFeedbackState[0] = delayFeedbackState[1] = 0.0f;
     duckEnvelope = 0.0f;
     deEsserEnvelope = 0.0f;
+    reverbModPhase = 0.0f;
+    delayWobblePhase = 0.0f;
+    chorus.reset();
     autoGainSmoothed = 1.0f;
     gainReductionDb.store (0.0f);
 
@@ -239,8 +260,8 @@ void VocalChain::updateFixedCoefficients()
     *sibilanceBand.state = *Coefficients::makeBandPass (sampleRate, sibilanceCentreHz, sibilanceQ);
     *exciterHighPass.state = *Coefficients::makeHighPass (sampleRate, exciterCornerHz, 0.7071f);
     *reverbLowCut.state = *Coefficients::makeHighPass (sampleRate, reverbLowCutHz, 0.7071f);
-    *delayLowCut.state = *Coefficients::makeHighPass (sampleRate, delayLowCutHz, 0.7071f);
-    *delayHighCut.state = *Coefficients::makeLowPass (sampleRate, delayHighCutHz, 0.7071f);
+    // The delay's band limits and the reverb's are no longer fixed: see
+    // updateDelayFilters and updateReverb.
 }
 
 void VocalChain::updateFilters (bool force)
@@ -401,11 +422,31 @@ void VocalChain::updateReverb()
 {
     const auto type = (int) params.reverbType;
 
-    if (std::abs (params.reverbDecaySec - cachedReverbDecay) < 0.001f && type == cachedReverbType)
+    if (std::abs (params.reverbLowCutHz - cachedReverbLowCut) > 0.5f)
+    {
+        cachedReverbLowCut = params.reverbLowCutHz;
+        *reverbLowCut.state = *Coefficients::makeHighPass (
+            sampleRate, juce::jlimit (20.0f, 1000.0f, cachedReverbLowCut), 0.7071f);
+    }
+
+    if (std::abs (params.reverbHighCutHz - cachedReverbHighCut) > 0.5f)
+    {
+        cachedReverbHighCut = params.reverbHighCutHz;
+        *reverbHighCut.state = *Coefficients::makeLowPass (
+            sampleRate,
+            juce::jlimit (1000.0, sampleRate * 0.45, (double) cachedReverbHighCut), 0.7071f);
+    }
+
+    if (std::abs (params.reverbDecaySec - cachedReverbDecay) < 0.001f
+        && type == cachedReverbType
+        && std::abs (params.reverbDamping - cachedReverbDamping) < 0.1f
+        && std::abs (params.reverbWidth - cachedReverbWidth) < 0.1f)
         return;
 
     cachedReverbDecay = params.reverbDecaySec;
     cachedReverbType = type;
+    cachedReverbDamping = params.reverbDamping;
+    cachedReverbWidth = params.reverbWidth;
 
     // Decay maps to room size across the range the brief gives.
     const auto decayNorm = juce::jlimit (0.0f, 1.0f, (params.reverbDecaySec - 0.3f) / 4.7f);
@@ -442,7 +483,33 @@ void VocalChain::updateReverb()
             break;
     }
 
+    // Damping and Width are offsets from whatever the type chose, not
+    // absolute values, so leaving them at zero keeps every type exactly as
+    // it was and a plate stays brighter than a hall at the same setting.
+    p.damping = juce::jlimit (0.0f, 1.0f, p.damping + params.reverbDamping * 0.005f);
+    p.width = juce::jlimit (0.0f, 1.0f, p.width + params.reverbWidth * 0.005f);
+
     reverb.setParameters (p);
+}
+
+void VocalChain::updateDelayFilters()
+{
+    if (std::abs (params.delayTone - cachedDelayTone) < 0.1f)
+        return;
+
+    cachedDelayTone = params.delayTone;
+
+    // One knob tilts both ends in opposite directions: left is a telephone
+    // in the next room, right is a repeat that still has air on it. Zero is
+    // the 400 Hz / 6 kHz pair the delay has always used.
+    const auto tilt = juce::jlimit (-1.0f, 1.0f, cachedDelayTone * 0.01f);
+    const auto lowHz = delayLowCutHz * std::pow (2.0f, -tilt);
+    const auto highHz = delayHighCutHz * std::pow (2.0f, tilt * 1.4f);
+
+    *delayLowCut.state = *Coefficients::makeHighPass (
+        sampleRate, juce::jlimit (60.0f, 2000.0f, lowHz), 0.7071f);
+    *delayHighCut.state = *Coefficients::makeLowPass (
+        sampleRate, juce::jlimit (1000.0, sampleRate * 0.45, (double) highHz), 0.7071f);
 }
 
 void VocalChain::eqMagnitudesDb (const float* frequencies, float* magnitudesDb, int count,
@@ -763,7 +830,11 @@ float VocalChain::duckGainFor (const juce::AudioBuffer<float>& dry)
 
     const auto normalised = juce::jlimit (0.0f, 1.0f, duckEnvelope * 4.0f);
 
-    return 1.0f - (1.0f - duckDepth) * normalised;
+    // The knob is in per cent of a 12 dB range, so its default of 25 lands
+    // on the 3 dB the chain has always ducked by.
+    const auto floorGain = dbToGain (-juce::jlimit (0.0f, 100.0f, params.effectDuck) * 0.12f);
+
+    return 1.0f - (1.0f - floorGain) * normalised;
 }
 
 // ---------------------------------------------------------------------------
@@ -788,16 +859,40 @@ void VocalChain::processReverb (juce::AudioBuffer<float>& buffer)
                                                (int) (params.reverbPreDelayMs * 0.001 * sampleRate));
     const auto ringLength = preDelayBuffer.getNumSamples();
 
+    // Modulation moves the reverb's input a fraction of a millisecond back
+    // and forth, which detunes each reflection slightly against the last
+    // and turns a static tail into one that breathes. Done on the way in
+    // rather than on the tail, so it costs one interpolated read.
+    const auto modulation = juce::jlimit (0.0f, 1.0f, params.reverbModulation * 0.01f);
+    const auto modDepth = modulation * 0.0025 * sampleRate;
+    const auto modStep = (float) (0.37 / sampleRate);
+
     for (int i = 0; i < numSamples; ++i)
     {
-        auto readIndex = preDelayWrite - preDelaySamples;
+        reverbModPhase += modStep;
 
-        if (readIndex < 0)
-            readIndex += ringLength;
+        if (reverbModPhase >= 1.0f)
+            reverbModPhase -= 1.0f;
+
+        const auto offset = modDepth
+                            * (1.0 + std::sin (juce::MathConstants<double>::twoPi
+                                               * (double) reverbModPhase));
+
+        auto readPosition = (double) preDelayWrite - (double) preDelaySamples - offset;
+
+        while (readPosition < 0.0)
+            readPosition += (double) ringLength;
+
+        const auto readIndex = (int) readPosition % ringLength;
+        const auto nextIndex = (readIndex + 1) % ringLength;
+        const auto fraction = (float) (readPosition - std::floor (readPosition));
 
         for (int channel = 0; channel < juce::jmin (channels, preDelayBuffer.getNumChannels()); ++channel)
         {
-            scratchC.setSample (channel, i, preDelayBuffer.getSample (channel, readIndex));
+            const auto a = preDelayBuffer.getSample (channel, readIndex);
+            const auto b = preDelayBuffer.getSample (channel, nextIndex);
+
+            scratchC.setSample (channel, i, a + fraction * (b - a));
             preDelayBuffer.setSample (channel, preDelayWrite, buffer.getSample (channel, i));
         }
 
@@ -809,9 +904,10 @@ void VocalChain::processReverb (juce::AudioBuffer<float>& buffer)
                                            (size_t) channels, (size_t) numSamples);
     reverb.process (juce::dsp::ProcessContextReplacing<float> (wetBlock));
 
-    // Spring is an approximation: JUCE's reverb has no dispersive delay, so
-    // a short bright room plus a band-limited feedback tap stands in for it.
+    // Band limits on the wet only: a reverb that keeps the bottom of a
+    // voice turns to mud, and one that keeps all the top hisses.
     reverbLowCut.process (juce::dsp::ProcessContextReplacing<float> (wetBlock));
+    reverbHighCut.process (juce::dsp::ProcessContextReplacing<float> (wetBlock));
 
     const auto wetGain = mix * 0.6f * duck;
 
@@ -830,19 +926,28 @@ void VocalChain::processDelay (juce::AudioBuffer<float>& buffer)
     if (mix < 0.001f)
         return;
 
+    updateDelayFilters();
+
     const auto numSamples = buffer.getNumSamples();
     const auto channels = buffer.getNumChannels();
     const auto bpm = params.bpm > 1.0 ? params.bpm : 120.0;
     const auto beatSeconds = 60.0 / bpm;
+    const auto beats = beatsPerRepeat (params.delayDivision);
 
-    // Dotted eighth is three quarters of a beat. Ping-pong splits the two
-    // sides onto a straight eighth and a dotted eighth once the image is
-    // already wide enough to carry it.
-    const auto pingPong = params.width > 50.0f;
-    const auto leftSeconds = pingPong ? beatSeconds * 0.5 : beatSeconds * 0.75;
-    const auto rightSeconds = beatSeconds * 0.75;
+    // Free runs off the millisecond control; everything else off the host
+    // tempo. The right side carries the chosen division and, in ping-pong,
+    // the left sits two thirds of it earlier - which turns a dotted eighth
+    // into a straight eighth, the pairing the delay has always used.
+    const auto baseSeconds = beats > 0.0 ? beatSeconds * beats
+                                         : (double) params.delayTimeMs * 0.001;
 
-    const auto maxSamples = (double) delayLine.getMaximumDelayInSamples() - 2.0;
+    const auto pingPong = params.delayRouting == DelayRouting::PingPong
+                          || (params.delayRouting == DelayRouting::Auto && params.width > 50.0f);
+
+    const auto leftSeconds = pingPong ? baseSeconds * (2.0 / 3.0) : baseSeconds;
+    const auto rightSeconds = baseSeconds;
+
+    const auto maxSamples = (double) delayLine.getMaximumDelayInSamples() - 8.0;
     const double delaySamples[2] = {
         juce::jlimit (1.0, maxSamples, leftSeconds * sampleRate),
         juce::jlimit (1.0, maxSamples, rightSeconds * sampleRate)
@@ -851,20 +956,52 @@ void VocalChain::processDelay (juce::AudioBuffer<float>& buffer)
     const auto feedback = juce::jmin (maxDelayFeedback, params.delayFeedback * 0.01f);
     const auto duck = duckGainFor (buffer);
 
+    // Tape flutter: two slow sines well off each other's harmonics, so the
+    // wobble never settles into a pitch of its own. Up to about 3 ms, which
+    // is a few cents on a repeat and nothing at all on the first one.
+    const auto wobble = juce::jlimit (0.0f, 1.0f, params.delayWobble * 0.01f);
+    const auto wobbleDepth = wobble * 0.003 * sampleRate;
+    const auto wobbleStep = (float) (1.0 / sampleRate);
+
+    const auto drive = juce::jlimit (0.0f, 1.0f, params.delayDrive * 0.01f);
+    const auto driveGain = 1.0f + drive * 5.0f;
+    const auto driveNormalise = drive > 0.001f ? 1.0f / std::tanh (driveGain) : 1.0f;
+
     for (int channel = 0; channel < channels; ++channel)
         scratchA.clear (channel, 0, numSamples);
 
     for (int i = 0; i < numSamples; ++i)
     {
+        delayWobblePhase += wobbleStep;
+
+        if (delayWobblePhase >= 1000.0f)
+            delayWobblePhase -= 1000.0f;
+
+        const auto flutter = wobbleDepth
+                             * (0.6 * std::sin (juce::MathConstants<double>::twoPi * 0.71
+                                                * (double) delayWobblePhase)
+                                + 0.4 * std::sin (juce::MathConstants<double>::twoPi * 1.37
+                                                  * (double) delayWobblePhase));
+
         float taps[2] = { 0.0f, 0.0f };
 
         for (int channel = 0; channel < juce::jmin (2, channels); ++channel)
-            taps[channel] = delayLine.popSample (channel, (float) delaySamples[channel], true);
+        {
+            const auto wanted = juce::jlimit (1.0, maxSamples, delaySamples[channel] + flutter);
+            taps[channel] = delayLine.popSample (channel, (float) wanted, true);
+        }
 
         for (int channel = 0; channel < juce::jmin (2, channels); ++channel)
         {
             // Ping-pong crosses the feedback between the two sides.
-            const auto source = (pingPong && channels > 1) ? taps[1 - channel] : taps[channel];
+            auto source = (pingPong && channels > 1) ? taps[1 - channel] : taps[channel];
+
+            // Saturation inside the loop, so each pass through is dirtier
+            // than the last rather than the whole delay being distorted
+            // once on the way in.
+            if (drive > 0.001f)
+                source = std::tanh (source * driveGain) * driveNormalise;
+
             const auto input = buffer.getSample (channel, i) + source * feedback;
 
             delayLine.pushSample (channel, input);
@@ -881,8 +1018,6 @@ void VocalChain::processDelay (juce::AudioBuffer<float>& buffer)
         buffer.addFrom (channel, 0, scratchA, channel, 0, numSamples, mix * duck);
 }
 
-// ---------------------------------------------------------------------------
-// Stage 15: stereo width
 // ---------------------------------------------------------------------------
 void VocalChain::processWidth (juce::AudioBuffer<float>& buffer)
 {
@@ -994,12 +1129,19 @@ void VocalChain::processPostTune (juce::AudioBuffer<float>& buffer)
 
     if (chorusMix > 0.001f)                                                     // 11
     {
-        chorus.setRate (juce::jlimit (0.1f, 8.0f, params.chorusRateHz));
-        chorus.setDepth (juce::jlimit (0.0f, 1.0f, params.chorusDepth * 0.01f));
-        chorus.setMix (chorusMix);
+        chorus.setRate (params.chorusRateHz);
+        chorus.setDepth (params.chorusDepth);
+        chorus.setVoices (params.chorusVoices);
+        chorus.setFeedback (params.chorusFeedback);
+        chorus.setSpread (params.chorusSpread);
+        chorus.setLowCut (params.chorusLowCutHz);
 
-        juce::dsp::AudioBlock<float> block (buffer);
-        chorus.process (juce::dsp::ProcessContextReplacing<float> (block));
+        chorus.process (buffer, scratchB);
+
+        for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
+            buffer.addFrom (channel, 0, scratchB,
+                            juce::jmin (channel, scratchB.getNumChannels() - 1),
+                            0, buffer.getNumSamples(), chorusMix);
     }
 
     processDoubler (buffer);                                                    // 12

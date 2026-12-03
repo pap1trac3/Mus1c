@@ -168,6 +168,11 @@ void LiquidLookAndFeel::setTheme (const Theme& t)
     setColour (juce::TooltipWindow::textColourId, t.text);
     setColour (juce::TooltipWindow::outlineColourId, t.cardBorder);
     setColour (juce::CaretComponent::caretColourId, t.accent);
+    setColour (juce::ComboBox::backgroundColourId, t.card);
+    setColour (juce::ComboBox::textColourId, t.text);
+    setColour (juce::ComboBox::outlineColourId, t.cardBorder);
+    setColour (juce::ComboBox::arrowColourId, t.accent);
+    setColour (juce::ComboBox::buttonColourId, t.card);
 }
 
 void LiquidLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
@@ -206,6 +211,43 @@ void LiquidLookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& but
     g.setFont (Fonts::body (12.0f, true));
     g.drawText (button.getButtonText(), button.getLocalBounds(),
                 juce::Justification::centred, false);
+}
+
+void LiquidLookAndFeel::drawComboBox (juce::Graphics& g, int width, int height, bool,
+                                      int, int, int, int, juce::ComboBox& box)
+{
+    // Not const: removeFromRight mutates the rectangle it is called on.
+    auto bounds = juce::Rectangle<int> (0, 0, width, height).toFloat().reduced (0.5f);
+    const auto radius = juce::jmin (8.0f, bounds.getHeight() * 0.4f);
+
+    g.setColour (theme->card);
+    g.fillRoundedRectangle (bounds, radius);
+
+    g.setColour (box.hasKeyboardFocus (false) ? theme->accent : theme->cardBorder);
+    g.drawRoundedRectangle (bounds, radius, 1.0f);
+
+    const auto arrowArea = bounds.removeFromRight (juce::jmin (20.0f, bounds.getWidth() * 0.3f));
+
+    juce::Path arrow;
+    arrow.startNewSubPath (arrowArea.getCentreX() - 4.0f, arrowArea.getCentreY() - 2.0f);
+    arrow.lineTo (arrowArea.getCentreX(), arrowArea.getCentreY() + 3.0f);
+    arrow.lineTo (arrowArea.getCentreX() + 4.0f, arrowArea.getCentreY() - 2.0f);
+
+    g.setColour (theme->accent);
+    g.strokePath (arrow, juce::PathStrokeType (1.6f, juce::PathStrokeType::curved,
+                                               juce::PathStrokeType::rounded));
+}
+
+void LiquidLookAndFeel::positionComboBoxText (juce::ComboBox& box, juce::Label& label)
+{
+    label.setBounds (8, 1, box.getWidth() - 28, box.getHeight() - 2);
+    label.setFont (getComboBoxFont (box));
+    label.setColour (juce::Label::textColourId, theme->text);
+}
+
+juce::Font LiquidLookAndFeel::getComboBoxFont (juce::ComboBox&)
+{
+    return Fonts::body (11.5f);
 }
 
 void LiquidLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int height)

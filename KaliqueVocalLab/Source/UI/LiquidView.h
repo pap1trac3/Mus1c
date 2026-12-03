@@ -46,6 +46,9 @@ public:
 
     /** Opens or closes the Details drawer. */
     void setDetailsOpen (bool shouldBeOpen);
+
+    /** 0 is the Dynamics page, 1 is Chorus / Delay / Reverb. */
+    void setDrawerPage (int page);
     bool isDetailsOpen() const { return detailsOpen; }
 
     /** The settings button's menu is built by the editor shell. */
@@ -82,6 +85,7 @@ public:
 private:
     void timerCallback() override;
     void buildDetails();
+    void buildEffects();
     void loadPreset (const juce::String& id);
     void layOutOrbs (juce::Rectangle<int> area);
     juce::String subtitleText() const;
@@ -100,6 +104,24 @@ private:
     PresetBubbles bubbles;
     std::array<std::unique_ptr<SmallOrb>, 4> effectOrbs;
     std::vector<std::unique_ptr<MinimalSlider>> detailSliders;
+
+    /**
+        The drawer's second page.
+
+        Sixteen more controls would have doubled the drawer's height if they
+        shared a page with the first eight. Two pages behind one toggle keeps
+        the window the size it was.
+    */
+    std::vector<std::unique_ptr<MinimalSlider>> effectSliders;
+    std::array<std::unique_ptr<juce::ComboBox>, 3> effectMenus;
+    std::array<std::unique_ptr<juce::Label>, 3> effectMenuLabels;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment>, 3>
+        effectMenuAttachments;
+
+    juce::TextButton dynamicsPageButton { "Dynamics" };
+    juce::TextButton effectsPageButton { "Chorus / Delay / Reverb" };
+    int drawerPage = 0;
+
     EQCurve eqCurve;
 
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> lowLatencyAttachment;

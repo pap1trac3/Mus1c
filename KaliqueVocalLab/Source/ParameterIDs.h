@@ -62,6 +62,33 @@ namespace KVL::ParamID
     inline constexpr auto dynPresence   = "dynPresence";
     inline constexpr auto dynAir        = "dynAir";
 
+    // --- v0.8.0: the chorus, delay and reverb in detail ----------------------
+    //
+    // Not preset parameters, for the same reason as the dynamic EQ: all 36
+    // presets were authored against the 32 keys in presets.json, which is
+    // the user's own file. Every one of these defaults to the value the
+    // effect already used, so loading any factory preset gives the sound it
+    // always gave.
+    inline constexpr auto chorusVoices    = "chorusVoices";
+    inline constexpr auto chorusFeedback  = "chorusFeedback";
+    inline constexpr auto chorusSpread    = "chorusSpread";
+    inline constexpr auto chorusLowCut    = "chorusLowCut";
+
+    inline constexpr auto delayDivision   = "delayDivision";
+    inline constexpr auto delayTimeMs     = "delayTimeMs";
+    inline constexpr auto delayRouting    = "delayRouting";
+    inline constexpr auto delayTone       = "delayTone";
+    inline constexpr auto delayWobble     = "delayWobble";
+    inline constexpr auto delayDrive      = "delayDrive";
+
+    inline constexpr auto reverbDamping   = "reverbDamping";
+    inline constexpr auto reverbWidth     = "reverbWidth";
+    inline constexpr auto reverbLowCut    = "reverbLowCut";
+    inline constexpr auto reverbHighCut   = "reverbHighCut";
+    inline constexpr auto reverbMod       = "reverbMod";
+
+    inline constexpr auto effectDuck      = "effectDuck";
+
     // --- Plug-in state, not carried by presets -------------------------------
     inline constexpr auto pitchKey     = "pitchKey";
     inline constexpr auto pitchScale   = "pitchScale";
